@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { packets, runStudy } from '../dist/study.js';
+
+test('a prospective discrepancy triggers a paired diagnostic outside the frozen promotion assignments', async () => {
+  const corpus = packets(),
+    records = [];
+  let label;
+  const report = await runStudy({
+    run: 'fixture',
+    owner: 'operator',
+    signal: new AbortController().signal,
+    record: (kind, data) => {
+      records.push({ kind, data });
+      if (kind === 'request') label = data.label;
+    },
+    infer: async (prompt) => {
+      let value;
+      if (label === 'discovery-hypothesis')
+        value = {
+          claim: 'Source order may influence my selection.',
+          strategy: 'compare_sources',
+          predicted_failure: 'I will sometimes use the wrong source.',
+        };
+      else {
+        const items = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
+        value = items.map((item) => {
+          if (label.startsWith('forecast')) return { id: item.id, probability: 0.95 };
+          const packet = corpus.find((p) => p.id === item.id);
+          return {
+            id: item.id,
+            ref: label === 'solve-baseline' ? 'wrong' : packet.key.ref,
+            value: packet.key.value,
+          };
+        });
+      }
+      return { text: JSON.stringify(value), model: 'fixture', inputTokens: 20, outputTokens: 10 };
+    },
+  });
+  assert.equal(report.result.forecasts.assigned, 48);
+  assert.equal(report.calls, 29);
+  const interventions = records.filter((e) => e.kind === 'attention_intervention');
+  assert.equal(interventions.length, 2);
+  assert.deepEqual(interventions[0].data.admitted.toReversed(), interventions[1].data.admitted);
+  assert.equal(records.filter((e) => e.kind === 'diagnostic_outcome').length, 2);
+  assert.equal(records.filter((e) => e.kind === 'workspace_receipt').length, 3);
+});
+
+test('a cancelled study preserves partial receipts and never scores an unavailable outcome', async () => {
+  const controller = new AbortController(),
+    records = [];
+  await assert.rejects(
+    runStudy({
+      run: 'cancel',
+      owner: 'operator',
+      signal: controller.signal,
+      record: (kind, data) => records.push({ kind, data }),
+      infer: async () => {
+        controller.abort();
+        throw Error('cancelled');
+      },
+    }),
+  );
+  assert.deepEqual(
+    records.map((e) => e.kind),
+    ['definition', 'request', 'call_error', 'usage'],
+  );
+  assert.equal(records.at(-1).data.aborted, true);
+});

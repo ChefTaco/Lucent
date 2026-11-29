@@ -1,0 +1,10 @@
+node_modules/
+dist/
+output/
+.env*
+*.tgz
+*.sqlite*
+*.db*
+*.pem
+AGENTS.local.md
+.private-terms

@@ -1,0 +1,42 @@
+{
+  "name": "@hivemagnus/lucent",
+  "version": "0.1.0",
+  "description": "Prospective self-modeling and controlled cognitive experiments for persistent agents",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./dist/plugin.js",
+    "./core": "./dist/engine.js",
+    "./study": "./dist/study.js",
+    "./comparison": "./dist/comparison.js",
+    "./style": "./dist/style.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": "^24.22.3 || ^26.13.1"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "@hivemagnus/ardent": "3.6.0"
+  },
+  "devDependencies": {
+    "@hivemagnus/ardent": "3.6.0",
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3"
+  },
+  "peerDependenciesMeta": {
+    "@hivemagnus/ardent": {
+      "optional": true
+    }
+  }
+}
