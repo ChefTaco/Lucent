@@ -112,13 +112,14 @@ export async function runStudy(options: {
   const expected = held.map((p) => ({ packet: p.id, split: p.split as Trial['split'] }));
   const rows: Trial[] = [];
   let calls = 0,
-    inputTokens = 0,
-    outputTokens = 0,
+    inputTokens: number | null = null,
+    outputTokens: number | null = null,
     metered = 0;
   const models = new Set<string>();
   let unknownModels = 0;
   const frozen = {
     suite,
+    designRevision: 2,
     evaluator: 'exact-value-and-cited-source/1',
     rule,
     seed: options.seed ?? 'lucent-reference-v1',
@@ -141,8 +142,8 @@ export async function runStudy(options: {
       if (measurement.model) models.add(measurement.model);
       else unknownModels++;
       if (measurement.inputTokens !== null && measurement.outputTokens !== null) metered++;
-      inputTokens += measurement.inputTokens ?? 0;
-      outputTokens += measurement.outputTokens ?? 0;
+      if (measurement.inputTokens !== null) inputTokens = (inputTokens ?? 0) + measurement.inputTokens;
+      if (measurement.outputTokens !== null) outputTokens = (outputTokens ?? 0) + measurement.outputTokens;
       record('response', {
         call,
         label,

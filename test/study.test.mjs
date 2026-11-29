@@ -67,3 +67,21 @@ test('a cancelled study preserves partial receipts and never scores an unavailab
   );
   assert.equal(records.at(-1).data.aborted, true);
 });
+
+test('an unmetered provider keeps token totals unknown and cannot activate a policy', async () => {
+  const records = [];
+  const result = await runStudy({
+    run: 'unmetered',
+    owner: 'operator',
+    signal: new AbortController().signal,
+    record: (kind, data) => records.push({ kind, data }),
+    infer: async () => ({ text: '[]', model: null, inputTokens: null, outputTokens: null }),
+  });
+  assert.equal(result.inputTokens, null);
+  assert.equal(result.outputTokens, null);
+  assert.deepEqual(result.models, []);
+  assert.equal(result.eligible, false);
+  const usage = records.find((record) => record.kind === 'usage').data;
+  assert.equal(usage.meteredCalls, 0);
+  assert.equal(usage.unidentifiedCalls, result.calls);
+});
