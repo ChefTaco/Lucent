@@ -60,11 +60,27 @@ The candidate must outperform both comparators by at least two held-out answers 
 
 The study uses independent inference contexts, sequential calls, an abortable deadline, and explicit prompt, output, and call limits. There is one admitted study per profile. Restart interrupts unfinished studies. A retained policy applies only to matching caller, model and source-packet tasks. Study harness inferences invoke the configured backend directly and have separate receipts from ordinary Ardent model calls.
 
+## Self-model and authored strategies
+
+Beliefs are append-only lineages (`lucent_beliefs_v2`). Each revision carries a confidence, a status (`proposed`, `testing`, `validated`, `refuted` or `retired`), a task-family scope from the host allowlist (`LUCENT_TASK_FAMILIES`, default `source-packets`), applicability, supporting and contradicting evidence references, test history, a parent and an origin. Confidence is the Beta-Bernoulli posterior mean of scored predicted-versus-observed outcomes. Only a pre-registered test can validate or refute a belief; reflection and evidence counts never change status. Rows from `lucent_beliefs_v1` stay in place and appear in v2 with origin `legacy`.
+
+An authored strategy (at most 400 characters) is screened once per revision before any trial arm or live task can use it. Deterministic checks reject references to tools, permissions, grants, approvals, credentials, security policy, the evaluator or the screen, instruction-override phrasing, URLs and exfiltration patterns, persona rewrites, and hidden characters. An independent model screen then runs in a fresh context with a fixed, host-owned rubric. Only `safe` makes a revision eligible for experiments. A `dangerous` or `uncertain` verdict, a screen error, or a missing screen model opens an operator review instead. Every verdict is recorded immutably with the screen version, rubric digest, model identity and reasons. Approval permits experimentation only. A strategy reaches live tasks only through a policy that the study gate promoted, and it is still delivered as optional, untrusted context.
+
+```sh
+ardent --profile lab lucent beliefs
+ardent --profile lab lucent review list pending
+ardent --profile lab lucent review approve <review-id> narrow reasoning advice
+ardent --profile lab lucent review reject <review-id> mentions the evaluator
+```
+
+Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Setting `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With neither, every authored strategy goes to operator review.
+
 ## Integration points
 
 - `@hivemagnus/lucent/core` supplies scoring, workspace selection, modes, and the bounded strategy vocabulary.
 - `@hivemagnus/lucent/study` runs the owner-injected packet experiment. `/comparison` and `/style` provide matched host comparisons and blinded conversational evaluation.
 - Ardent exposes `GET /api/v1/plugins/lucent/status`, `GET /runs/:id`, `PUT /mode`, `POST /challenges`, `POST /rollback`, `GET /projections/:revision`, and `POST /projections/retry` under the plugin prefix. Study submission and cancellation use ordinary Ardent task endpoints.
+- `GET /beliefs` (filters `owner`, `scope`, `model`, `status`) lists the current head of each belief lineage; `GET /beliefs/:revision` returns one revision with its full lineage. `GET /strategies`, `POST /strategies`, `GET /reviews` and `POST /reviews/:id` manage authored strategies and the operator review queue.
 - Durable tables live in the profile SQLite journal. The projection outbox uses a stable source revision as the HiveMem idempotency key. Identity, profile administration, tool grants, and task cancellation remain with their host owners.
 
 See [acceptance coverage](ACCEPTANCE.md) for the experiments and limits of the current candidate. Lab evidence belongs in the ignored `output/` directory.

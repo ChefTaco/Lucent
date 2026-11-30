@@ -9,7 +9,9 @@
     "./core": "./dist/engine.js",
     "./study": "./dist/study.js",
     "./comparison": "./dist/comparison.js",
-    "./style": "./dist/style.js"
+    "./style": "./dist/style.js",
+    "./beliefs": "./dist/beliefs.js",
+    "./screen": "./dist/screen.js"
   },
   "files": [
     "dist",
@@ -33,6 +35,7 @@
   "devDependencies": {
     "@hivemagnus/ardent": "3.7.0",
     "@types/node": "24.19.2",
+    "hono": "4.13.23",
     "typescript": "6.0.3"
   },
   "repository": {

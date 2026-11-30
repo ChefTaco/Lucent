@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { ArdentCliCommand } from '@hivemagnus/ardent/plugin-sdk';
 import { futureDatePacket } from './challenge.js';
 import { modeSchema } from './engine.js';
+import { reviewStatusSchema } from './journal.js';
 
 export const lucentCommand: ArdentCliCommand = {
-  description: 'Lucent status, mode, study, cancel, evidence, and rollback (JSON)',
+  description: 'Lucent status, mode, study, cancel, evidence, beliefs, strategies, review, and rollback (JSON)',
   async run({ config, env, words, print }) {
     const token = env[config.api.token_env];
     if (!token) throw Error('Management token is unavailable');
@@ -54,8 +55,24 @@ export const lucentCommand: ArdentCliCommand = {
       method = 'POST';
       path = plugin + 'rollback';
       body = { revision: id() };
+    } else if (action === 'beliefs') {
+      path = plugin + 'beliefs' + (arg ? '/' + encodeURIComponent(z.string().min(1).max(128).parse(arg)) : '');
+    } else if (action === 'strategies') {
+      path = plugin + 'strategies';
+    } else if (action === 'review') {
+      // lucent review [list [pending|approved|rejected|superseded]] | approve <id> [note...] | reject <id> [note...]
+      const sub = arg ?? 'list';
+      if (sub === 'list') {
+        path = plugin + 'reviews' + (extra ? '?status=' + reviewStatusSchema.parse(extra) : '');
+      } else if (sub === 'approve' || sub === 'reject') {
+        method = 'POST';
+        path = plugin + 'reviews/' + z.string().uuid().parse(extra);
+        body = { decision: sub, note: words.slice(3).join(' ').slice(0, 1000) };
+      } else throw Error('Use lucent review list [status]|approve <id> [note]|reject <id> [note]');
     } else if (action !== 'status')
-      throw Error('Use lucent status|mode|study|challenge|resolve|cancel|evidence|rollback');
+      throw Error(
+        'Use lucent status|mode|study|challenge|resolve|cancel|evidence|beliefs|strategies|review|rollback',
+      );
     const response = await fetch(new URL(path, 'http://127.0.0.1:' + config.api.port), {
       method,
       redirect: 'error',
@@ -63,7 +80,11 @@ export const lucentCommand: ArdentCliCommand = {
       headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    if (!response.ok) throw Error('Lucent management HTTP ' + response.status);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      const message = z.object({ error: z.string().max(200) }).safeParse(detail);
+      throw Error('Lucent management HTTP ' + response.status + (message.success ? ': ' + message.data.error : ''));
+    }
     print(await response.json());
   },
 };
