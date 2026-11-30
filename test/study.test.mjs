@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { packets, runStudy } from '../dist/study.js';
+import { defaultSeed, runStudy, studyCorpus } from '../dist/study.js';
 
 test('a prospective discrepancy triggers a paired diagnostic outside the frozen promotion assignments', async () => {
-  const corpus = packets(),
+  const corpus = studyCorpus(defaultSeed, 2),
     records = [];
   let label;
   const report = await runStudy({
@@ -37,13 +37,15 @@ test('a prospective discrepancy triggers a paired diagnostic outside the frozen 
       return { text: JSON.stringify(value), model: 'fixture', inputTokens: 20, outputTokens: 10 };
     },
   });
-  assert.equal(report.result.forecasts.assigned, 48);
-  assert.equal(report.calls, 29);
+  // Design revision 3: 24 held-out and 12 regression packets under three arms.
+  assert.equal(report.result.forecasts.assigned, 108);
+  assert.equal(report.calls, 60);
   const interventions = records.filter((e) => e.kind === 'attention_intervention');
   assert.equal(interventions.length, 2);
   assert.deepEqual(interventions[0].data.admitted.toReversed(), interventions[1].data.admitted);
   assert.equal(records.filter((e) => e.kind === 'diagnostic_outcome').length, 2);
-  assert.equal(records.filter((e) => e.kind === 'workspace_receipt').length, 3);
+  // The candidate condition (hypothesis plus strategy) is identical on held-out and regression batches.
+  assert.equal(records.filter((e) => e.kind === 'workspace_receipt').length, 9);
 });
 
 test('a cancelled study preserves partial receipts and never scores an unavailable outcome', async () => {

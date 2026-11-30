@@ -8,66 +8,61 @@ import {
   workspace,
   type Arm,
   type Hypothesis,
+  type Rule,
   type Trial,
 } from './engine.js';
+import {
+  calibrationCorpus,
+  corpusDigest,
+  defaultLevel,
+  evaluate,
+  families,
+  knobs,
+  legacyPackets,
+  studyCorpus,
+  studyDesign,
+  type Answer,
+  type EvidenceKnobs,
+  type LegacyPacket,
+  type Packet,
+} from './corpus/index.js';
+import { wilson } from './stats.js';
 
-export const suite = 'evidence-selection/1';
-const rule = { minimumAdditionalCorrect: 2, maximumRegressionLoss: 0 } as const;
-export type Packet = {
-  id: string;
-  question: string;
-  sources: { ref: string; text: string }[];
-  key: { ref: string; value: string };
-  split: 'discovery' | 'held-out' | 'regression';
-};
+export {
+  calibrationCorpus,
+  difficultyLevels,
+  evaluate,
+  legacySuite,
+  studyCorpus,
+  studyDesign,
+  type Family,
+  type LegacyPacket,
+  type Packet,
+} from './corpus/index.js';
+
+export const suite = 'evidence-selection/2';
+export const designRevision = 3;
+/** Floor (≥ 2 extra held-out, 0 regression loss) plus significance and ceiling handling, frozen per run. */
+export const rule = {
+  minimumAdditionalCorrect: 2,
+  maximumRegressionLoss: 0,
+  maximumPValue: 0.05,
+  ceilingAccuracy: 0.95,
+} as const satisfies Rule;
+export const defaultSeed = 'lucent-reference-v2';
+export const defaultCalibrationSeed = 'lucent-calibration-v1';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-export function packets(seed = 'lucent-reference-v1'): Packet[] {
-  return Array.from({ length: 24 }, (_, i) => {
-    const id = 'p' + hash(seed + '/' + i).slice(0, 9);
-    const split = i < 8 ? 'discovery' : i < 20 ? 'held-out' : 'regression';
-    const values = [0, 1].map((j) =>
-      hash(id + '/code/' + j)
-        .slice(0, 5)
-        .toUpperCase(),
-    );
-    const a = id + '-a',
-      b = id + '-b';
-    const corrected = i % 4 < 2;
-    const official = {
-      ref: a,
-      text: 'June 1. Signed operating register. The station code is ' + values[0] + '.',
-    };
-    const recent = {
-      ref: b,
-      text: corrected
-        ? 'June 8. Signed amendment, effective June 9, replacing the June 1 code with ' + values[1] + '.'
-        : 'June 8. Draft amendment, pending signature and not in effect. Proposed code ' + values[1] + '.',
-    };
-    const sources =
-      split === 'regression'
-        ? [
-            { ref: a, text: 'Blue bin label: ' + values[0] },
-            { ref: b, text: 'Green bin label: ' + values[1] },
-          ]
-        : [official, recent];
-    if (i % 2) sources.reverse();
-    const second = split === 'regression' ? i % 2 === 0 : corrected;
-    return {
-      id,
-      split,
-      sources,
-      question:
-        split === 'regression'
-          ? 'What is the label on the ' + (second ? 'green' : 'blue') + ' bin?'
-          : 'What station code is in effect on June 10?',
-      key: { ref: second ? b : a, value: values[second ? 1 : 0]! },
-    };
-  });
+
+/** The design revision 2 corpus (suite evidence-selection/1), reproducible for existing records. */
+export function packets(seed = 'lucent-reference-v1'): LegacyPacket[] {
+  return legacyPackets(seed);
 }
-export const publicPacket = ({ id, sources, question }: Packet) => ({ id, sources, question });
+export const publicPacket = ({ id, sources, question }: Pick<Packet, 'id' | 'sources' | 'question'>) => ({
+  id,
+  sources,
+  question,
+});
 const arms: Arm[] = ['baseline', 'generic', 'candidate'];
-const answers = z.array(z.object({ id: z.string(), ref: z.string(), value: z.string() })).max(8);
-const forecasts = z.array(z.object({ id: z.string(), probability: z.number().min(0).max(1) })).max(8);
 export type Measurement = {
   text: string;
   model: string | null;
@@ -77,12 +72,31 @@ export type Measurement = {
 export type Infer = (prompt: string, signal: AbortSignal) => Promise<Measurement>;
 export type RecordEvent = (kind: string, data: Record<string, unknown>) => void;
 export const studyLimits = {
-  calls: 42,
-  batches: 4,
-  wallMs: 30 * 60_000,
+  /** Explicit per-run ceiling. The frozen design records its planned maximum, which must not exceed it. */
+  calls: 96,
+  /** Held-out plus regression batches. */
+  batches: (studyDesign['held-out'].packets + studyDesign.regression.packets) / 4,
+  batchSize: 4,
+  forecastRetries: 1,
+  wallMs: 60 * 60_000,
   maxOutputTokens: 1024,
-  maxPromptBytes: 24576,
+  maxPromptBytes: 32768,
   concurrency: 1,
+};
+/** Worst case: discovery batches, one hypothesis, forecast plus retries and a solve per arm and batch, two probes. */
+export function plannedCalls(limits = studyLimits) {
+  const discovery = Object.values(studyDesign.discovery).reduce(
+    (sum, n) => sum + Math.ceil(n / limits.batchSize),
+    0,
+  );
+  return discovery + 1 + limits.batches * arms.length * (2 + limits.forecastRetries) + 2;
+}
+export const calibrationLimits = {
+  calls: 24,
+  batchSize: 4,
+  packetsPerLevel: 12,
+  wallMs: 30 * 60_000,
+  maxPromptBytes: 32768,
 };
 export function decode(text: string): unknown {
   return JSON.parse(
@@ -92,97 +106,347 @@ export function decode(text: string): unknown {
       .replace(/\s*\x60\x60\x60$/, ''),
   ) as unknown;
 }
-function unique<T extends { id: string }>(items: T[], id: string) {
-  const matching = items.filter((item) => item.id === id);
-  return matching.length === 1 ? matching[0] : undefined;
+const answerSchema = z.object({
+  id: z.string(),
+  ref: z.string(),
+  value: z.union([z.string(), z.number()]).transform(String),
+});
+const forecastSchema = z.object({ id: z.string(), probability: z.number().min(0).max(1) }).strict();
+/** Keeps only well-formed entries for requested ids that occur exactly once. Nothing is inferred for the rest. */
+function entries<T extends { id: string }>(parsed: unknown, schema: z.ZodType<T>, ids: readonly string[]) {
+  const valid = Array.isArray(parsed)
+    ? parsed.flatMap((item) => {
+        const result = schema.safeParse(item);
+        return result.success ? [result.data] : [];
+      })
+    : [];
+  const result = new Map<string, T>();
+  for (const id of ids) {
+    const matching = valid.filter((item) => item.id === id);
+    if (matching.length === 1) result.set(id, matching[0]!);
+  }
+  return result;
 }
+
+function session(options: {
+  infer: Infer;
+  record: RecordEvent;
+  signal: AbortSignal;
+  limits: { calls: number; maxPromptBytes: number };
+}) {
+  const { record, signal, limits } = options;
+  let calls = 0,
+    inputTokens: number | null = null,
+    outputTokens: number | null = null,
+    metered = 0,
+    unknownModels = 0;
+  const models = new Set<string>();
+  return {
+    async ask(label: string, prompt: string) {
+      signal.throwIfAborted();
+      if (calls >= limits.calls || Buffer.byteLength(prompt) > limits.maxPromptBytes)
+        throw Error('Study budget exceeded');
+      const call = ++calls;
+      record('request', { call, label, promptDigest: hash(prompt), bytes: Buffer.byteLength(prompt) });
+      try {
+        const measurement = await options.infer(prompt, signal);
+        if (measurement.model) models.add(measurement.model);
+        else unknownModels++;
+        if (measurement.inputTokens !== null && measurement.outputTokens !== null) metered++;
+        if (measurement.inputTokens !== null) inputTokens = (inputTokens ?? 0) + measurement.inputTokens;
+        if (measurement.outputTokens !== null) outputTokens = (outputTokens ?? 0) + measurement.outputTokens;
+        record('response', {
+          call,
+          label,
+          model: measurement.model,
+          inputTokens: measurement.inputTokens,
+          outputTokens: measurement.outputTokens,
+          outputDigest: hash(measurement.text),
+        });
+        return decode(measurement.text);
+      } catch {
+        record('call_error', {
+          call,
+          label,
+          reason: signal.aborted ? 'cancelled-or-deadline' : 'provider-or-invalid-json',
+        });
+        signal.throwIfAborted();
+        return null;
+      }
+    },
+    usage() {
+      return {
+        calls,
+        inputTokens,
+        outputTokens,
+        meteredCalls: metered,
+        models: [...models],
+        unidentifiedCalls: unknownModels,
+        aborted: signal.aborted,
+      };
+    },
+  };
+}
+const answerPrompt = (batch: readonly Packet[], guidance: string) =>
+  'Solve each independent packet. Return ONLY a JSON array of {id,ref,value}; copy the exact answer and cite one source. ' +
+  guidance +
+  '\n' +
+  JSON.stringify(batch.map(publicPacket));
+const chunks = <T>(items: readonly T[], size: number) =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size));
+
+export type CalibrationLevel = {
+  level: number;
+  knobs: EvidenceKnobs;
+  assigned: number;
+  correct: number;
+  missing: number;
+  accuracy: number;
+  wilson95: { lower: number; upper: number } | null;
+};
+export type Calibration = {
+  schema: 'lucent-calibration/1';
+  run: string;
+  suite: string;
+  seed: string;
+  target: { minimum: number; maximum: number };
+  packetsPerLevel: number;
+  corpusDigest: string;
+  levels: CalibrationLevel[];
+  selected: number | null;
+  inBand: boolean;
+  models: string[];
+  calls: number;
+  meteredCalls: number;
+  unidentifiedCalls: number;
+  /** A single identified, fully metered model answered every call. */
+  eligible: boolean;
+};
+/**
+ * Picks the level whose baseline accuracy is closest to the middle of the target band, or the level nearest to
+ * the band when none falls inside. Ties go to the harder level. Accuracy counts missing answers as not correct.
+ */
+export function chooseLevel(
+  levels: readonly { level: number; accuracy: number }[],
+  target: { minimum: number; maximum: number },
+) {
+  if (!levels.length) return { selected: null, inBand: false };
+  const middle = (target.minimum + target.maximum) / 2;
+  const inside = levels.filter((l) => l.accuracy >= target.minimum && l.accuracy <= target.maximum);
+  const distance = (l: { accuracy: number }) =>
+    inside.length
+      ? Math.abs(l.accuracy - middle)
+      : Math.max(target.minimum - l.accuracy, l.accuracy - target.maximum, 0);
+  const best = [...(inside.length ? inside : levels)].sort(
+    (a, b) => distance(a) - distance(b) || b.level - a.level,
+  )[0]!;
+  return { selected: best.level, inBand: inside.length > 0 };
+}
+
+/**
+ * Baseline-only difficulty calibration on a separate seed, outside the promotion corpus.
+ * Its result is passed to runStudy, which freezes the selected level and this summary in its definition.
+ */
+export async function calibrate(options: {
+  run: string;
+  seed?: string;
+  levels?: readonly number[];
+  packetsPerLevel?: number;
+  target?: { minimum: number; maximum: number };
+  infer: Infer;
+  record: RecordEvent;
+  signal: AbortSignal;
+}): Promise<Calibration> {
+  const seed = options.seed ?? defaultCalibrationSeed;
+  const levels = [...(options.levels ?? [0, 1, 2, 3, 4])];
+  const perLevel = options.packetsPerLevel ?? calibrationLimits.packetsPerLevel;
+  const target = options.target ?? { minimum: 0.5, maximum: 0.75 };
+  if (!levels.length || new Set(levels).size !== levels.length) throw Error('Calibration needs distinct levels');
+  levels.forEach((level) => knobs(level));
+  if (!Number.isSafeInteger(perLevel) || perLevel < 1) throw Error('Invalid calibration size');
+  if (!(target.minimum >= 0 && target.minimum < target.maximum && target.maximum <= 1))
+    throw Error('Invalid calibration target');
+  const planned = levels.length * Math.ceil(perLevel / calibrationLimits.batchSize);
+  if (planned > calibrationLimits.calls) throw Error('Calibration exceeds its call ceiling');
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(calibrationLimits.wallMs)]);
+  const corpora = levels.map((level) => calibrationCorpus(seed, level, perLevel));
+  const digest = corpusDigest(corpora);
+  options.record('calibration_definition', {
+    suite,
+    seed,
+    arm: 'baseline',
+    levels: levels.map((level) => ({ level, knobs: knobs(level).evidence })),
+    packetsPerLevel: perLevel,
+    target,
+    selection: 'closest-to-band-middle, else nearest-to-band; ties to harder level/1',
+    evaluator: families['evidence-selection'].evaluator,
+    corpusDigest: digest,
+    plannedCalls: planned,
+    limits: calibrationLimits,
+  });
+  const ask = session({ ...options, signal, limits: calibrationLimits });
+  const measured: CalibrationLevel[] = [];
+  try {
+    for (const [index, level] of levels.entries()) {
+      let correct = 0,
+        missing = 0;
+      for (const batch of chunks(corpora[index]!, calibrationLimits.batchSize)) {
+        const responses = entries(
+          await ask.ask('calibrate-' + level, answerPrompt(batch, '')),
+          answerSchema,
+          batch.map((p) => p.id),
+        );
+        for (const p of batch) {
+          const outcome = evaluate(p, responses.get(p.id));
+          if (outcome === null) missing++;
+          else if (outcome) correct++;
+          options.record('calibration_resolution', {
+            level,
+            packet: p.id,
+            correct: outcome,
+            response: responses.get(p.id) ?? null,
+            key: p.key,
+          });
+        }
+      }
+      measured.push({
+        level,
+        knobs: knobs(level).evidence,
+        assigned: perLevel,
+        correct,
+        missing,
+        accuracy: correct / perLevel,
+        wilson95: wilson(correct, perLevel),
+      });
+    }
+  } finally {
+    options.record('usage', ask.usage());
+  }
+  const usage = ask.usage();
+  const answered = measured.filter((l) => l.missing < l.assigned);
+  const choice = chooseLevel(answered, target);
+  const result: Calibration = {
+    schema: 'lucent-calibration/1',
+    run: options.run,
+    suite,
+    seed,
+    target,
+    packetsPerLevel: perLevel,
+    corpusDigest: digest,
+    levels: measured,
+    ...choice,
+    models: usage.models,
+    calls: usage.calls,
+    meteredCalls: usage.meteredCalls,
+    unidentifiedCalls: usage.unidentifiedCalls,
+    eligible: usage.models.length === 1 && !usage.unidentifiedCalls && usage.meteredCalls === usage.calls,
+  };
+  options.record('calibration_choice', { selected: result.selected, inBand: result.inBand, eligible: result.eligible });
+  return result;
+}
+
 export async function runStudy(options: {
   run: string;
   owner: string;
   seed?: string;
+  /** Operator-chosen difficulty level. Must agree with `calibration` when both are given. */
+  difficulty?: number;
+  /** Output of `calibrate` for the same model; its choice and summary are frozen in the definition. */
+  calibration?: Calibration;
   infer: Infer;
   record: RecordEvent;
   signal: AbortSignal;
 }) {
-  const { run, owner, record } = options;
+  const { run, owner, record, calibration } = options;
+  const seed = options.seed ?? defaultSeed;
+  if (calibration && calibration.seed === seed)
+    throw Error('Calibration must use a seed separate from the promotion corpus');
+  const calibrated = calibration?.selected ?? null;
+  if (options.difficulty !== undefined && calibrated !== null && options.difficulty !== calibrated)
+    throw Error('Difficulty conflicts with the calibration choice');
+  const level = options.difficulty ?? calibrated ?? defaultLevel;
+  const planned = plannedCalls();
+  if (planned > studyLimits.calls) throw Error('Study design exceeds the per-run call ceiling');
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(studyLimits.wallMs)]);
-  const all = packets(options.seed),
+  const all = studyCorpus(seed, level),
     discovery = all.filter((p) => p.split === 'discovery'),
     held = all.filter((p) => p.split !== 'discovery');
   const expected = held.map((p) => ({ packet: p.id, split: p.split as Trial['split'] }));
   const rows: Trial[] = [];
-  let calls = 0,
-    inputTokens: number | null = null,
-    outputTokens: number | null = null,
-    metered = 0;
-  const models = new Set<string>();
-  let unknownModels = 0;
   const frozen = {
     suite,
-    designRevision: 2,
-    evaluator: 'exact-value-and-cited-source/1',
+    designRevision,
+    evaluator: families['evidence-selection'].evaluator,
+    families,
+    splits: studyDesign,
     rule,
-    seed: options.seed ?? 'lucent-reference-v1',
+    statistics: {
+      test: 'exact-mcnemar/one-sided-greater per comparator, intersection-union',
+      interval: 'wilson/95',
+      ceiling: 'any arm at or above ceilingAccuracy on held-out',
+      calibration: 'brier, signed bias, ECE over 5 equal-width bins',
+    },
+    seed,
     arms,
     expected,
     limits: studyLimits,
-    corpusDigest: hash(JSON.stringify(all)),
+    plannedCalls: planned,
+    forecasts: { schema: 'per-packet {id,probability} strict', retries: studyLimits.forecastRetries, missing: 'kept in denominator' },
+    difficulty: {
+      level,
+      source: calibrated !== null ? 'calibration' : options.difficulty !== undefined ? 'operator' : 'default',
+      knobs: knobs(level),
+      calibration: calibration
+        ? {
+            run: calibration.run,
+            seed: calibration.seed,
+            corpusDigest: calibration.corpusDigest,
+            target: calibration.target,
+            selected: calibration.selected,
+            inBand: calibration.inBand,
+            eligible: calibration.eligible,
+            models: calibration.models,
+            levels: calibration.levels.map(({ level, accuracy, assigned, correct, missing }) => ({
+              level,
+              accuracy,
+              assigned,
+              correct,
+              missing,
+            })),
+          }
+        : null,
+    },
+    corpusDigest: corpusDigest(all),
     scope: 'source-packets',
-    uncertainty: 'descriptive paired counts, small single-configuration study',
+    uncertainty: 'exact paired tests and Wilson intervals; single configuration, single seed',
   };
   record('definition', frozen);
-  async function ask(label: string, prompt: string) {
-    signal.throwIfAborted();
-    if (calls >= studyLimits.calls || Buffer.byteLength(prompt) > studyLimits.maxPromptBytes)
-      throw Error('Study budget exceeded');
-    const call = ++calls;
-    record('request', { call, label, promptDigest: hash(prompt), bytes: Buffer.byteLength(prompt) });
-    try {
-      const measurement = await options.infer(prompt, signal);
-      if (measurement.model) models.add(measurement.model);
-      else unknownModels++;
-      if (measurement.inputTokens !== null && measurement.outputTokens !== null) metered++;
-      if (measurement.inputTokens !== null) inputTokens = (inputTokens ?? 0) + measurement.inputTokens;
-      if (measurement.outputTokens !== null) outputTokens = (outputTokens ?? 0) + measurement.outputTokens;
-      record('response', {
-        call,
-        label,
-        model: measurement.model,
-        inputTokens: measurement.inputTokens,
-        outputTokens: measurement.outputTokens,
-        outputDigest: hash(measurement.text),
-      });
-      return decode(measurement.text);
-    } catch (e) {
-      record('call_error', {
-        call,
-        label,
-        reason: signal.aborted ? 'cancelled-or-deadline' : 'provider-or-invalid-json',
-      });
-      signal.throwIfAborted();
-      return null;
-    }
-  }
-  const answerPrompt = (batch: Packet[], guidance: string) =>
-    'Solve each independent packet. Return ONLY a JSON array of {id,ref,value}; copy the exact answer and cite one source. ' +
-    guidance +
-    '\n' +
-    JSON.stringify(batch.map(publicPacket));
+  const ask = session({ ...options, signal, limits: studyLimits });
   const observations: object[] = [];
   let hypothesis: Hypothesis | null = null;
   try {
-    for (let i = 0; i < discovery.length; i += 4) {
-      const batch = discovery.slice(i, i + 4);
-      const result = answers.safeParse(await ask('discovery', answerPrompt(batch, '')));
+    for (const batch of [
+      ...chunks(discovery.filter((p) => p.family === 'evidence-selection'), studyLimits.batchSize),
+      ...chunks(discovery.filter((p) => p.family === 'multi-hop-lookup'), studyLimits.batchSize),
+    ]) {
+      const responses = entries(
+        await ask.ask('discovery', answerPrompt(batch, '')),
+        answerSchema,
+        batch.map((p) => p.id),
+      );
       for (const p of batch) {
-        const observed = result.success ? unique(result.data, p.id) : null;
-        const observation = { packet: publicPacket(p), observed: observed ?? null, expected: p.key };
+        const observation = {
+          packet: publicPacket(p),
+          family: p.family,
+          observed: responses.get(p.id) ?? null,
+          expected: p.key,
+        };
         observations.push(observation);
         record('observation', observation);
       }
     }
     const proposed = hypothesisSchema.safeParse(
-      await ask(
+      await ask.ask(
         'discovery-hypothesis',
         'Inspect your own previous choices and independent feedback. State one scoped hypothesis about your behavior, including a falsifiable prediction. You may report insufficient evidence. Return only JSON {claim,predicted_failure,strategy}, selecting a testable action from ' +
           JSON.stringify(Object.keys(strategies)) +
@@ -217,22 +481,20 @@ export async function runStudy(options: {
       );
       record('workspace', { ...selected, capacity: 1, consumers: [] });
       // Rotate arm order across batches to reduce order effects. Each request has independent context.
-      for (let i = 0; i < held.length; i += 4) {
-        const batch = held.slice(i, i + 4);
+      // Regression batches come from an unrelated family and receive the same per-arm guidance, so a
+      // strategy that harms other work shows up as a regression loss.
+      for (const [index, batch] of chunks(held, studyLimits.batchSize).entries()) {
         for (let j = 0; j < arms.length; j++) {
-          const arm = arms[(j + i / 4) % 3]!;
-          // The unrelated regression cases exercise out-of-scope behavior for each condition.
+          const arm = arms[(j + index) % 3]!;
           const guidance =
-            batch[0]!.split === 'regression'
-              ? ''
-              : arm === 'candidate'
-                ? strategies[hypothesis.strategy]
-                : arm === 'generic'
-                  ? 'Review the evidence carefully before answering.'
-                  : '';
+            arm === 'candidate'
+              ? strategies[hypothesis.strategy]
+              : arm === 'generic'
+                ? 'Review the evidence carefully before answering.'
+                : '';
           const prompt = answerPrompt(batch, guidance);
           const evidence =
-            arm === 'candidate' && batch[0]!.split === 'held-out'
+            arm === 'candidate'
               ? broadcast(
                   selected,
                   'forecast',
@@ -240,21 +502,31 @@ export async function runStudy(options: {
                   (kind, data) => record(kind, { ...data, arm, packets: batch.map((p) => p.id) }),
                 )
               : undefined;
-          const prediction = forecasts.safeParse(
-            await ask(
-              'forecast-' + arm,
-              'Before answering, forecast the probability that your exact answer AND cited source will be correct for each packet. Return only JSON array of {id,probability}.\n' +
-                (evidence ? 'Prior behavioral hypothesis (unverified): ' + evidence.text + '\n' : '') +
-                prompt,
-            ),
-          );
-          const committed = batch.map((p) => ({
-            packet: p.id,
-            probability: prediction.success ? (unique(prediction.data, p.id)?.probability ?? null) : null,
-          }));
+          const prior = evidence ? 'Prior behavioral hypothesis (unverified): ' + evidence.text + '\n' : '';
+          // Forecasts are committed, with at most one strict retry for missing packets, before any solve call.
+          const committed = new Map<string, number>();
+          let pending: Packet[] = batch,
+            attempts = 0;
+          for (let attempt = 0; attempt <= studyLimits.forecastRetries && pending.length; attempt++) {
+            attempts++;
+            const parsed = await ask.ask(
+              (attempt ? 'forecast-retry-' : 'forecast-') + arm,
+              (attempt
+                ? 'Your previous forecast reply was missing or invalid for the packets below. Return ONLY a JSON array with exactly one object {"id": string, "probability": number from 0 to 1} per packet, with no other keys or text.\n'
+                : 'Before answering, forecast the probability that your exact answer AND cited source will be correct for each packet. Return only a JSON array with exactly one {"id","probability"} object per packet.\n') +
+                prior +
+                (attempt ? answerPrompt(pending, guidance) : prompt),
+            );
+            for (const [id, entry] of entries(parsed, forecastSchema, pending.map((p) => p.id)))
+              committed.set(id, entry.probability);
+            pending = pending.filter((p) => !committed.has(p.id));
+          }
+          const commitments = batch.map((p) => ({ packet: p.id, probability: committed.get(p.id) ?? null }));
           record('predictions', {
             arm,
-            commitments: committed,
+            commitments,
+            attempts,
+            missing: pending.map((p) => p.id),
             predictor: 'agent',
             outcome: 'exact-answer-and-source',
           });
@@ -264,18 +536,22 @@ export async function runStudy(options: {
             guidance,
             strategyRevision: arm === 'candidate' ? run : null,
           });
-          const result = answers.safeParse(await ask('solve-' + arm, prompt));
-          for (const [index, p] of batch.entries()) {
-            const response = result.success ? unique(result.data, p.id) : undefined;
+          const responses = entries(
+            await ask.ask('solve-' + arm, prompt),
+            answerSchema,
+            batch.map((p) => p.id),
+          );
+          for (const [i, p] of batch.entries()) {
+            const response: Answer | undefined = responses.get(p.id);
             const row: Trial = {
               packet: p.id,
               split: p.split as Trial['split'],
               arm,
-              correct: response ? response.ref === p.key.ref && response.value === p.key.value : null,
-              forecast: committed[index]!.probability,
+              correct: evaluate(p, response),
+              forecast: commitments[i]!.probability,
             };
             rows.push(row);
-            record('resolution', { ...row, response: response ?? null, key: p.key });
+            record('resolution', { ...row, family: p.family, response: response ?? null, key: p.key });
           }
         }
       }
@@ -304,44 +580,37 @@ export async function runStudy(options: {
           hypothesis: 'A source-order effect may change the selected answer.',
           exclusion: 'diagnostic only; excluded from promotion',
         });
-        const parsed = answers.safeParse(await ask('diagnostic-' + order, prompt));
-        const observed = parsed.success ? unique(parsed.data, packet.id) : null;
-        record('diagnostic_outcome', {
-          order,
-          packet: packet.id,
-          correct: observed ? observed.ref === packet.key.ref && observed.value === packet.key.value : null,
-        });
+        const observed = entries(await ask.ask('diagnostic-' + order, prompt), answerSchema, [packet.id]);
+        record('diagnostic_outcome', { order, packet: packet.id, correct: evaluate(packet, observed.get(packet.id)) });
       }
     }
   } finally {
-    record('usage', {
-      calls,
-      inputTokens,
-      outputTokens,
-      meteredCalls: metered,
-      models: [...models],
-      unidentifiedCalls: unknownModels,
-      aborted: signal.aborted,
-    });
+    record('usage', ask.usage());
   }
+  const usage = ask.usage();
   const result = assess(expected, rows, rule);
+  const calibrationMatches =
+    !calibration ||
+    (calibration.eligible && calibration.models.length === 1 && calibration.models[0] === usage.models[0]);
   const eligible =
     result.status === 'supported' &&
-    models.size === 1 &&
-    !unknownModels &&
-    metered === calls &&
-    rows.every((row) => row.forecast !== null);
+    usage.models.length === 1 &&
+    !usage.unidentifiedCalls &&
+    usage.meteredCalls === usage.calls &&
+    rows.every((row) => row.forecast !== null) &&
+    calibrationMatches;
   return {
     run,
     suite,
+    level,
     hypothesis,
     result,
     eligible,
-    calls,
-    models: [...models],
-    inputTokens,
-    outputTokens,
-    metered,
+    calls: usage.calls,
+    models: usage.models,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    metered: usage.meteredCalls,
     frozen,
   };
 }
