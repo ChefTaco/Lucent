@@ -89,6 +89,25 @@ export class Journal {
         status TEXT NOT NULL CHECK(status IN('pending','approved','rejected','superseded')), note TEXT, decided INTEGER,
         created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS lucent_projection_v1(revision TEXT PRIMARY KEY, content TEXT NOT NULL, memory_id TEXT);
+      CREATE TABLE IF NOT EXISTS lucent_predictions_v1(task TEXT PRIMARY KEY, owner TEXT NOT NULL, family TEXT NOT NULL,
+        model TEXT NOT NULL, backend TEXT NOT NULL, probability REAL CHECK(probability IS NULL OR probability BETWEEN 0 AND 1),
+        prospective INTEGER NOT NULL, seq INTEGER NOT NULL, created INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS lucent_outcomes_v1(task TEXT PRIMARY KEY, owner TEXT NOT NULL, family TEXT NOT NULL,
+        model TEXT NOT NULL, correct INTEGER NOT NULL CHECK(correct IN(0,1)), source TEXT NOT NULL, seq INTEGER NOT NULL,
+        created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS lucent_outcomes_group_v1 ON lucent_outcomes_v1(owner,family,model,seq);
+      CREATE TABLE IF NOT EXISTS lucent_discrepancies_v1(id TEXT PRIMARY KEY, kind TEXT NOT NULL, owner TEXT NOT NULL,
+        family TEXT NOT NULL, model TEXT NOT NULL, task TEXT NOT NULL, through_seq INTEGER NOT NULL, seq INTEGER NOT NULL,
+        created INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS lucent_discrepancies_group_v1 ON lucent_discrepancies_v1(owner,family,model,kind);
+      CREATE TABLE IF NOT EXISTS lucent_fidelity_v1(task TEXT PRIMARY KEY, status TEXT NOT NULL, agreement REAL,
+        created INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS lucent_budget_v1(day TEXT NOT NULL, name TEXT NOT NULL, used INTEGER NOT NULL,
+        PRIMARY KEY(day,name));
+      CREATE TABLE IF NOT EXISTS lucent_study_requests_v1(id TEXT PRIMARY KEY, owner TEXT NOT NULL, model TEXT NOT NULL,
+        family TEXT NOT NULL, belief TEXT NOT NULL, strategy TEXT, hypothesis TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN('queued','running','completed','interrupted')), run TEXT,
+        created INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS lucent_one_running_v1 ON lucent_runs_v1(status) WHERE status='running';
       CREATE TRIGGER IF NOT EXISTS lucent_reviews_v1_no_DELETE BEFORE DELETE ON lucent_reviews_v1
         BEGIN SELECT RAISE(ABORT,'Immutable cognitive record'); END;
@@ -103,6 +122,10 @@ export class Journal {
       'lucent_policies_v1',
       'lucent_strategies_v1',
       'lucent_screens_v1',
+      'lucent_predictions_v1',
+      'lucent_outcomes_v1',
+      'lucent_discrepancies_v1',
+      'lucent_fidelity_v1',
     ]) {
       for (const operation of ['UPDATE', 'DELETE'])
         db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_${operation}
@@ -179,6 +202,15 @@ export class Journal {
           .parse(raw);
         return { seq: r.seq, kind: r.kind, created: r.created, data: JSON.parse(r.payload) as unknown };
       });
+  }
+  /** The newest event of one kind in a run, or null. */
+  lastEvent(run: string, kind: string) {
+    const raw = this.db
+      .prepare('SELECT seq,payload,created FROM lucent_events_v1 WHERE run=? AND kind=? ORDER BY seq DESC LIMIT 1')
+      .get(run, kind);
+    if (!raw) return null;
+    const r = z.object({ seq: z.number(), payload: z.string(), created: z.number() }).parse(raw);
+    return { seq: r.seq, created: r.created, data: JSON.parse(r.payload) as unknown };
   }
   state() {
     return z
@@ -645,5 +677,270 @@ export class Journal {
   }
   list() {
     return this.db.prepare('SELECT id,status FROM lucent_runs_v1 ORDER BY rowid DESC LIMIT 100').all();
+  }
+
+  // ---- Daily budgets (UTC day) ----
+  /** Reserve `amount` units of a daily budget. Returns false, reserving nothing, when the limit would be exceeded. */
+  reserve(name: string, limit: number, amount = 1, now = Date.now()) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    return this.db.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO lucent_budget_v1 VALUES(?,?,0)').run(day, name);
+      return (
+        this.db
+          .prepare('UPDATE lucent_budget_v1 SET used=used+? WHERE day=? AND name=? AND used+?<=?')
+          .run(amount, day, name, amount, limit).changes === 1
+      );
+    })();
+  }
+  budgetUsed(now = Date.now()) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const used: Record<string, number> = {};
+    for (const raw of this.db.prepare('SELECT name,used FROM lucent_budget_v1 WHERE day=?').all(day)) {
+      const row = z.object({ name: z.string(), used: z.number() }).parse(raw);
+      used[row.name] = row.used;
+    }
+    return { day, used };
+  }
+
+  // ---- Ordinary-task predictions, outcomes and discrepancies ----
+  #count(table: string, where = '', ...args: unknown[]) {
+    return z
+      .object({ n: z.number().int() })
+      .parse(this.db.prepare(`SELECT count(*) AS n FROM ${table}${where ? ' WHERE ' + where : ''}`).get(...args)).n;
+  }
+  recordPrediction(task: string, value: {
+    owner: string;
+    family: string;
+    model: string;
+    backend: string;
+    probability: number | null;
+    prospective: boolean;
+    predictorModel: string | null;
+    reason: string;
+  }) {
+    return this.db.transaction(() => {
+      const seq = this.append(task, 'self_prediction', { ...value, predictor: 'agent-model, separate context' });
+      this.db
+        .prepare('INSERT INTO lucent_predictions_v1 VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(task, value.owner, value.family, value.model, value.backend, value.probability, value.prospective ? 1 : 0, seq, Date.now(), JSON.stringify(value));
+      return seq;
+    })();
+  }
+  prediction(task: string) {
+    const raw = this.db.prepare('SELECT probability,prospective,seq FROM lucent_predictions_v1 WHERE task=?').get(task);
+    return raw
+      ? z.object({ probability: z.number().nullable(), prospective: z.number(), seq: z.number() }).parse(raw)
+      : null;
+  }
+  /** First outcome wins. Returns the outcome event sequence, or null when the task already has one. */
+  recordOutcome(task: string, value: { owner: string; family: string; model: string; correct: boolean; source: string; note?: string }) {
+    return this.db.transaction(() => {
+      if (this.db.prepare('SELECT 1 FROM lucent_outcomes_v1 WHERE task=?').get(task)) return null;
+      const seq = this.append(task, 'outcome', value);
+      this.db
+        .prepare('INSERT INTO lucent_outcomes_v1 VALUES(?,?,?,?,?,?,?,?)')
+        .run(task, value.owner, value.family, value.model, value.correct ? 1 : 0, value.source, seq, Date.now());
+      return seq;
+    })();
+  }
+  outcome(task: string) {
+    const raw = this.db.prepare('SELECT owner,family,model,correct,source,seq FROM lucent_outcomes_v1 WHERE task=?').get(task);
+    return raw
+      ? z
+          .object({ owner: z.string(), family: z.string(), model: z.string(), correct: z.number(), source: z.string(), seq: z.number() })
+          .parse(raw)
+      : null;
+  }
+  /** Resolved outcomes of one caller, family and model, oldest first, with any prospective prediction. */
+  monitorHistory(owner: string, family: string, model: string, limit = 200) {
+    return this.db
+      .prepare(
+        `SELECT * FROM (SELECT o.task AS task,o.seq AS seq,o.correct AS correct,
+           CASE WHEN p.prospective=1 THEN p.probability END AS probability
+         FROM lucent_outcomes_v1 o LEFT JOIN lucent_predictions_v1 p ON p.task=o.task
+         WHERE o.owner=? AND o.family=? AND o.model=? ORDER BY o.seq DESC LIMIT ?) ORDER BY seq`,
+      )
+      .all(owner, family, model, limit)
+      .map((raw) => {
+        const r = z
+          .object({ task: z.string(), seq: z.number(), correct: z.number(), probability: z.number().nullable() })
+          .parse(raw);
+        return { task: r.task, seq: r.seq, correct: r.correct === 1, probability: r.probability };
+      });
+  }
+  recordDiscrepancy(value: {
+    id: string;
+    kind: string;
+    owner: string;
+    family: string;
+    model: string;
+    task: string;
+    rule: string;
+    evidence: unknown[];
+    detail: Record<string, unknown> & { through: number };
+  }) {
+    return this.db.transaction(() => {
+      const created = Date.now();
+      const seq = this.append(value.task, 'discrepancy', { ...value, created });
+      this.db
+        .prepare('INSERT INTO lucent_discrepancies_v1 VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(value.id, value.kind, value.owner, value.family, value.model, value.task, value.detail.through, seq, created, JSON.stringify({ ...value, seq, created }));
+      return { ...value, seq, created };
+    })();
+  }
+  /** The outcome sequence the latest discrepancy of each kind covered, for one group. */
+  lastDiscrepancies(owner: string, family: string, model: string) {
+    const result: Record<string, number> = {};
+    for (const raw of this.db
+      .prepare('SELECT kind,max(through_seq) AS through FROM lucent_discrepancies_v1 WHERE owner=? AND family=? AND model=? GROUP BY kind')
+      .all(owner, family, model)) {
+      const row = z.object({ kind: z.string(), through: z.number() }).parse(raw);
+      result[row.kind] = row.through;
+    }
+    return result;
+  }
+  discrepancies(
+    filter: { owner?: string | undefined; family?: string | undefined; model?: string | undefined; kind?: string | undefined; since?: number | undefined; after?: number | undefined } = {},
+    limit = 100,
+  ) {
+    const where: string[] = [],
+      args: unknown[] = [];
+    for (const key of ['owner', 'family', 'model', 'kind'] as const)
+      if (filter[key] !== undefined) {
+        where.push(key + '=?');
+        args.push(filter[key]);
+      }
+    if (filter.since !== undefined) {
+      where.push('created>=?');
+      args.push(filter.since);
+    }
+    if (filter.after !== undefined) {
+      where.push('rowid>?');
+      args.push(filter.after);
+    }
+    return this.db
+      .prepare(
+        `SELECT rowid AS cursor,body FROM lucent_discrepancies_v1${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY rowid DESC LIMIT ?`,
+      )
+      .all(...args, Math.min(500, Math.max(1, limit)))
+      .map((raw) => {
+        const row = z.object({ cursor: z.number(), body: z.string() }).parse(raw);
+        return { cursor: row.cursor, ...(JSON.parse(row.body) as Record<string, unknown>) } as {
+          cursor: number;
+          id: string;
+          kind: string;
+          owner: string;
+          family: string;
+          model: string;
+          task: string;
+          evidence: unknown[];
+          detail: Record<string, unknown>;
+          created: number;
+        };
+      });
+  }
+  recordFidelity(task: string, record: { status: string; score: { agreement: number | null } | null } & Record<string, unknown>) {
+    return this.db.transaction(() => {
+      const created = Date.now();
+      this.append(task, 'attention_fidelity', record);
+      this.db
+        .prepare('INSERT INTO lucent_fidelity_v1 VALUES(?,?,?,?,?)')
+        .run(task, record.status, record.score?.agreement ?? null, created, JSON.stringify(record));
+    })();
+  }
+  fidelity(limit = 100) {
+    return this.db
+      .prepare('SELECT task,created,body FROM lucent_fidelity_v1 ORDER BY rowid DESC LIMIT ?')
+      .all(Math.min(500, Math.max(1, limit)))
+      .map((raw) => {
+        const row = z.object({ task: z.string(), created: z.number(), body: z.string() }).parse(raw);
+        return { task: row.task, created: row.created, ...(JSON.parse(row.body) as Record<string, unknown>) };
+      });
+  }
+  hasFidelity(task: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM lucent_fidelity_v1 WHERE task=?').get(task));
+  }
+  observationCounts() {
+    const scored = z
+      .object({ n: z.number(), mean: z.number().nullable() })
+      .parse(this.db.prepare("SELECT count(*) AS n,avg(agreement) AS mean FROM lucent_fidelity_v1 WHERE status='scored'").get());
+    const byKind: Record<string, number> = {};
+    for (const raw of this.db.prepare('SELECT kind,count(*) AS n FROM lucent_discrepancies_v1 GROUP BY kind').all()) {
+      const row = z.object({ kind: z.string(), n: z.number() }).parse(raw);
+      byKind[row.kind] = row.n;
+    }
+    return {
+      predictions: this.#count('lucent_predictions_v1'),
+      prospectivePredictions: this.#count('lucent_predictions_v1', 'prospective=1 AND probability IS NOT NULL'),
+      outcomes: this.#count('lucent_outcomes_v1'),
+      discrepancies: { total: this.#count('lucent_discrepancies_v1'), byKind },
+      fidelity: { total: this.#count('lucent_fidelity_v1'), scored: scored.n, meanAgreement: scored.mean },
+      studyRequests: {
+        queued: this.#count('lucent_study_requests_v1', "status='queued'"),
+        total: this.#count('lucent_study_requests_v1'),
+      },
+    };
+  }
+
+  // ---- Pre-registered study requests from reflection ----
+  queueStudy(value: { id: string; owner: string; model: string; family: string; belief: string; strategy: string | null; hypothesis: Record<string, unknown> }) {
+    return this.db.transaction(() => {
+      this.db
+        .prepare("INSERT INTO lucent_study_requests_v1 VALUES(?,?,?,?,?,?,?,'queued',NULL,?)")
+        .run(value.id, value.owner, value.model, value.family, value.belief, value.strategy, JSON.stringify(value.hypothesis), Date.now());
+      this.append(value.id, 'study_queued', value);
+      return value;
+    })();
+  }
+  #studyRequest(raw: unknown) {
+    const row = z
+      .object({
+        id: z.string(),
+        owner: z.string(),
+        model: z.string(),
+        family: z.string(),
+        belief: z.string(),
+        strategy: z.string().nullable(),
+        hypothesis: z.string(),
+        status: z.string(),
+        run: z.string().nullable(),
+        created: z.number(),
+      })
+      .parse(raw);
+    return { ...row, hypothesis: JSON.parse(row.hypothesis) as unknown };
+  }
+  studyRequests(limit = 50) {
+    return this.db
+      .prepare('SELECT * FROM lucent_study_requests_v1 ORDER BY rowid DESC LIMIT ?')
+      .all(Math.min(500, limit))
+      .map((raw) => this.#studyRequest(raw));
+  }
+  /** Claim the oldest queued request for this owner, model and family for a study run. */
+  claimStudyRequest(owner: string, model: string, family: string, run: string) {
+    return this.db.transaction(() => {
+      const raw = this.db
+        .prepare("SELECT * FROM lucent_study_requests_v1 WHERE status='queued' AND owner=? AND model=? AND family=? ORDER BY rowid LIMIT 1")
+        .get(owner, model, family);
+      if (!raw) return null;
+      const request = this.#studyRequest(raw);
+      this.db.prepare("UPDATE lucent_study_requests_v1 SET status='running',run=? WHERE id=? AND status='queued'").run(run, request.id);
+      this.append(request.id, 'study_started', { request: request.id, run });
+      return { ...request, status: 'running', run };
+    })();
+  }
+  settleStudyRequest(id: string, status: 'completed' | 'interrupted') {
+    this.db.transaction(() => {
+      if (this.db.prepare("UPDATE lucent_study_requests_v1 SET status=? WHERE id=? AND status='running'").run(status, id).changes)
+        this.append(id, 'study_' + status, { request: id });
+    })();
+  }
+  /** Requests whose run ended without completing become interrupted (after a restart, for example). */
+  recoverStudyRequests() {
+    for (const raw of this.db
+      .prepare(
+        "SELECT r.id AS id FROM lucent_study_requests_v1 r JOIN lucent_runs_v1 u ON u.id=r.run WHERE r.status='running' AND u.status!='running'",
+      )
+      .all())
+      this.settleStudyRequest(z.object({ id: z.string() }).parse(raw).id, 'interrupted');
   }
 }

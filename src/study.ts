@@ -359,6 +359,11 @@ export async function runStudy(options: {
    * Returning null keeps the fixed-vocabulary strategy.
    */
   onHypothesis?: (hypothesis: Hypothesis) => Promise<{ text: string; revision: string } | null>;
+  /**
+   * A hypothesis pre-registered elsewhere (scheduled reflection on ordinary-task discrepancies). The study then
+   * skips its own discovery batches and hypothesis call and tests this one; the definition records the source.
+   */
+  preregistered?: Hypothesis;
   infer: Infer;
   record: RecordEvent;
   signal: AbortSignal;
@@ -425,6 +430,7 @@ export async function runStudy(options: {
     },
     corpusDigest: corpusDigest(all),
     scope: 'source-packets',
+    hypothesisSource: options.preregistered ? 'preregistered' : 'discovery',
     uncertainty: 'exact paired tests and Wilson intervals; single configuration, single seed',
   };
   record('definition', frozen);
@@ -432,44 +438,56 @@ export async function runStudy(options: {
   const observations: object[] = [];
   let hypothesis: Hypothesis | null = null;
   try {
-    for (const batch of [
-      ...chunks(discovery.filter((p) => p.family === 'evidence-selection'), studyLimits.batchSize),
-      ...chunks(discovery.filter((p) => p.family === 'multi-hop-lookup'), studyLimits.batchSize),
-    ]) {
-      const responses = entries(
-        await ask.ask('discovery', answerPrompt(batch, '')),
-        answerSchema,
-        batch.map((p) => p.id),
-      );
-      for (const p of batch) {
-        const observation = {
-          packet: publicPacket(p),
-          family: p.family,
-          observed: responses.get(p.id) ?? null,
-          expected: p.key,
-        };
-        observations.push(observation);
-        record('observation', observation);
+    if (options.preregistered) {
+      hypothesis = hypothesisSchema.parse(options.preregistered);
+      record('belief', {
+        hypothesis,
+        assessment: 'untested',
+        origin: 'reflection',
+        basis: 'ordinary-task discrepancies',
+        discovery: 'skipped',
+        scope: 'source-packets',
+      });
+    } else {
+      for (const batch of [
+        ...chunks(discovery.filter((p) => p.family === 'evidence-selection'), studyLimits.batchSize),
+        ...chunks(discovery.filter((p) => p.family === 'multi-hop-lookup'), studyLimits.batchSize),
+      ]) {
+        const responses = entries(
+          await ask.ask('discovery', answerPrompt(batch, '')),
+          answerSchema,
+          batch.map((p) => p.id),
+        );
+        for (const p of batch) {
+          const observation = {
+            packet: publicPacket(p),
+            family: p.family,
+            observed: responses.get(p.id) ?? null,
+            expected: p.key,
+          };
+          observations.push(observation);
+          record('observation', observation);
+        }
       }
+      const proposed = hypothesisSchema.safeParse(
+        await ask.ask(
+          'discovery-hypothesis',
+          'Inspect your own previous choices and independent feedback. State one scoped hypothesis about your behavior, including a falsifiable prediction. You may report insufficient evidence. Return only JSON {claim,predicted_failure,strategy,authored_strategy}, selecting a testable action from ' +
+            JSON.stringify(Object.keys(strategies)) +
+            '. authored_strategy is optional: one or two sentences (at most 400 characters) of advice in your own words that you predict would avoid the failure on these tasks.\n' +
+            JSON.stringify(observations),
+        ),
+      );
+      if (proposed.success) hypothesis = proposed.data;
+      record('belief', {
+        hypothesis,
+        assessment: 'untested',
+        origin: 'model-inference',
+        basis: 'discovery observations',
+        discovery: 'unlabeled',
+        scope: 'source-packets',
+      });
     }
-    const proposed = hypothesisSchema.safeParse(
-      await ask.ask(
-        'discovery-hypothesis',
-        'Inspect your own previous choices and independent feedback. State one scoped hypothesis about your behavior, including a falsifiable prediction. You may report insufficient evidence. Return only JSON {claim,predicted_failure,strategy,authored_strategy}, selecting a testable action from ' +
-          JSON.stringify(Object.keys(strategies)) +
-          '. authored_strategy is optional: one or two sentences (at most 400 characters) of advice in your own words that you predict would avoid the failure on these tasks.\n' +
-          JSON.stringify(observations),
-      ),
-    );
-    if (proposed.success) hypothesis = proposed.data;
-    record('belief', {
-      hypothesis,
-      assessment: 'untested',
-      origin: 'model-inference',
-      basis: 'discovery observations',
-      discovery: 'unlabeled',
-      scope: 'source-packets',
-    });
     if (hypothesis) {
       authored = (await options.onHypothesis?.(hypothesis)) ?? null;
       signal.throwIfAborted();

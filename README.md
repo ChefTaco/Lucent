@@ -26,7 +26,7 @@ plugins:
   - '@hivemagnus/lucent'
 ```
 
-Restart the profile gateway. Lucent requires Ardent 3.7.0 or later in the 3.x line. Ardent supplies versioned capabilities, model-boundary observations, direct-task completion and private-memory projection. Emberfold 0.6.0 supplies fitted-message source dispositions.
+Restart the profile gateway. Lucent requires Ardent 3.8.0 or later in the 3.x line and declares plugin capability version 2. Ardent supplies versioned capabilities, model-boundary observations on both backends, the `regulate` hook, plugin-scheduled jobs, `plugins_config` settings, direct-task completion and private-memory projection. Emberfold 0.7.0 supplies fitted-message source dispositions and the attention manifest.
 
 For managed agent definitions, the Studio deploy form offers Lucent when Magnus reports the reviewed archive on the selected node. Both the preflight and install use its version, npm archive integrity, and package-tree digest. The node retains the reviewed package across profile restarts.
 
@@ -42,6 +42,10 @@ ardent --profile lab lucent study
 ardent --profile lab lucent evidence <task-id>
 ardent --profile lab lucent challenge
 ardent --profile lab lucent memory <study-id>
+ardent --profile lab lucent discrepancies [family]
+ardent --profile lab lucent fidelity
+ardent --profile lab lucent feedback <task-id> correct|incorrect [note]
+ardent --profile lab lucent study-requests
 ```
 
 `calibrate` runs the baseline alone on a separate seed and saves the difficulty level where the configured model scores in the target band; later studies for the same caller and model use it. Each study pre-registers a test on its hypothesis belief and resolves it as passed, failed or inconclusive. When the hypothesis includes an `authored_strategy`, the safety screen runs first; only a revision screened safe or approved by an operator replaces the fixed strategy in the candidate arm. `evidence <task-id> [after-sequence]` pages through immutable events. `cancel <task-id>` requests host cancellation. `resolve <challenge-task-id> <parent-belief-uuid>` explicitly reconciles a completed challenge. `retry-memory` retries a bounded batch of pending projections. `rollback <active-revision-uuid>` restores the prior policy. Management requests use the profile's own API and never require a Hive-wide administrator token.
@@ -49,9 +53,9 @@ ardent --profile lab lucent memory <study-id>
 | Mode | Ordinary direct tasks |
 | --- | --- |
 | off | Bypasses Lucent observation and control. Stops a running study and preserves its partial journal. |
-| observe | Records supported model-boundary evidence. |
-| advise | Also records an applicable strategy proposal when a scoped policy exists. |
-| automatic-within-policy | May supply a matching historical belief as untrusted context and admit a host-defined strategy. |
+| observe | Records supported model-boundary evidence and, when monitoring is configured, sampled self-predictions, outcomes, discrepancies and attention fidelity. Never regulates and never changes a request. Scheduled reflection only proposes hypotheses. |
+| advise | Also records an applicable strategy proposal when a scoped policy exists, and may ask the host for one bounded regulation (`reconsider`, `retrieve` or `flag_uncertainty`). Reflection may screen an authored strategy and queue a study. |
+| automatic-within-policy | May also supply a matching historical belief as untrusted context and admit a host-defined or screened authored strategy that the study gate promoted. |
 
 ## What the study measures
 
@@ -87,13 +91,53 @@ ardent --profile lab lucent review approve <review-id> narrow reasoning advice
 ardent --profile lab lucent review reject <review-id> mentions the evaluator
 ```
 
-Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Setting `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With neither, every authored strategy goes to operator review.
+Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Otherwise `plugins_config.lucent.screen` names a different model (preferred), and `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With none of them, every authored strategy goes to operator review. On Ardent 3.8.0 an admitted authored strategy reaches the host as `{ strategy: 'authored', text, revision, screened: true, screenReceipt }`, where the receipt is the screen record id.
+
+## Discovery from ordinary work (0.2.0, unreleased)
+
+Everything in this section is off until the profile's `plugins_config.lucent` enables it, and nothing runs while the mode is `off`. Invalid settings fail closed (all of it stays off) and `GET /status` lists the issues under `settings.issues`. Settings are configuration only; they never grant tools, scopes, approvals or policy.
+
+```yaml
+plugins_config:
+  lucent:
+    families: [source-packets, general, { name: code-review, prefixes: ['Review:'] }]
+    sampling: { rate: 0.1, fidelity_rate: 0.05 }   # rate 0 (default) keeps monitoring off
+    budgets:                                       # per UTC day
+      prediction_calls_per_day: 50
+      regulations_per_day: 100
+      reflection_calls_per_day: 4
+      fidelity_calls_per_day: 40
+      study_launches_per_day: 1
+    monitor:                                       # defaults shown
+      high_confidence: 0.8
+      window: 10
+      repeated_failures: 3
+      drift_threshold: 0.25
+      drift_min_samples: 5
+      mismatch_streak: 3
+      reconsider_below: 0.35
+      lookback_hours: 72
+    reflection: { every_minutes: 360, max_hypotheses: 1, launch_studies: false }   # absent = off
+    fidelity: { max_claimed: 2, change_threshold: 0.6 }
+    screen: { base_url: 'https://screen.example.com', model: screen-model, api_key_env: SCREEN_API_KEY }
+```
+
+`families` replaces `LUCENT_TASK_FAMILIES` when present. A string uses the built-in matcher (`source-packets` matches prompts starting with `Source packet:`; `general` matches every other direct task); an object adds prompt prefixes. Tasks outside the families are not observed. `screen` points the safety screen at a different model than the agent's, through the llama.cpp-compatible client; it is preferred over `LUCENT_SCREEN_BACKEND=llamacpp`, and an embedder's `screenInfer` overrides both.
+
+**Monitoring (observe and above).** A sampled direct task, on either backend, gets one prospective self-prediction: one extra call on the profile's llama.cpp provider in a separate context that sees only the request. The first `before_model` regulation waits up to four seconds for it, without changing the request. The prediction is journaled as prospective only if it lands before the answer exists (no completed answer request in the journal); a late prediction is kept but never scored or used. For Codex tasks the predictor is the llama.cpp provider, recorded as `sameBackend: false`. Outcomes are captured once per task from the task state (`failed`, `partial`, `unknown` count as failures), the scored future-date challenge, and operator feedback (`POST /feedback`). Each outcome runs four monitor rules per caller, family and model: high-confidence error, repeated failures within a window, confidence drift (mean prediction minus accuracy) and prediction/outcome mismatch streaks. Each finding is an immutable `discrepancy` with evidence references to the outcome events. Beliefs whose applicability names a signal (`signal=high_confidence_error`, for example) receive supporting or contradicting evidence from each outcome that tests that signal; evidence still never validates a belief.
+
+**Regulation (advise and above).** Lucent answers Ardent's `regulate` hook with at most one request per step: `retrieve` before the first model request when a repeated-failure discrepancy is open and HiveMem is configured; `reconsider` before finishing on llama.cpp when the prospective prediction is below `reconsider_below`, a recent discrepancy applies, or a validated belief names a signal; `flag_uncertainty` when no extra pass is available (always on Codex) or only confidence drift applies. Notes and queries are fixed templates naming only the family; no belief, strategy or task text reaches the model through regulation, and tools, grants and policy are never involved. The host enforces its own bounds (one per step, one extra pass per task). Every decision is journaled as `regulation_decision`, and a signal in observe mode or over budget as `regulation_withheld` with its reason.
+
+**Scheduled reflection.** With `reflection` set, Lucent registers one plugin-scheduled job (`plugin.lucent.reflect`, read-only handler `lucent.reflect`). Each window reads discrepancies newer than the last reflection, groups them by caller, family and model, and asks the agent's model, in a separate context with a neutral prompt that names only the record format, for one falsifiable hypothesis or `insufficient`. A hypothesis becomes a belief with status `proposed`, origin `agent-inferred` and applicability naming its signal; the discrepancies it came from are recorded as its basis, not as evidence. In observe mode reflection stops there. In advise and above, an authored strategy goes through the safety screen; a revision that is not cleared defers the study to operator review. For a family with a study design (`source-packets`), Lucent pre-registers the belief's test under a new study request and queues it (`GET /study-requests`). The next `lucent study` for that caller and model takes the queued hypothesis instead of running discovery, and its result resolves the pre-registered test. `launch_studies: true` starts that study as an ordinary direct task (budgeted).
+
+**Attention fidelity.** For sampled completed tasks Lucent asks the agent's model, in a separate context and after the answer, which numbered context sources influenced the answer (labelled `self-reported`). Sources are earlier session messages, the task's tool results, or, when there are neither, the blocks of a structured prompt. The influence replay then answers the request in a fresh context twice with every source (a noise check), and once without each claimed source and one matched unclaimed source of the same kind and nearest size, at most `3 + 2 × max_claimed` calls. A replay answer whose word-set similarity to the full replay falls below `change_threshold` counts as changed. The score is the agreement between claimed and measured influence, plus the change rates of claimed and unclaimed sources. Records keep digests, sizes and Emberfold manifest references (disposition, reasons, `possiblyNeglected`), never source text. This is context selection, not neural attention; the stored limitations say so.
 
 ## Integration points
 
 - `@hivemagnus/lucent/core` supplies scoring, calibration metrics, workspace selection, modes, and the bounded strategy vocabulary.
 - `@hivemagnus/lucent/study` runs the owner-injected packet experiment and difficulty calibration. `/comparison` and `/style` provide matched host comparisons and blinded conversational evaluation.
 - Ardent exposes `GET /api/v1/plugins/lucent/status`, `GET /runs/:id`, `PUT /mode`, `POST /challenges`, `POST /rollback`, `GET /projections/:revision`, and `POST /projections/retry` under the plugin prefix. Study submission and cancellation use ordinary Ardent task endpoints.
+- `GET /discrepancies` (filters `owner`, `family`, `model`, `kind`, `limit`), `GET /fidelity` (summary and per-task records), `GET /study-requests` and `POST /feedback` (`{task, correct, note?}`) serve ordinary-task monitoring. `GET /status` adds `settings` and `observation` (prediction, outcome, discrepancy, fidelity and study-request counts, and today's budget use).
 - `GET /beliefs` (filters `owner`, `scope`, `model`, `status`) lists the current head of each belief lineage; `GET /beliefs/:revision` returns one revision with its full lineage. `GET /strategies`, `POST /strategies`, `GET /reviews` and `POST /reviews/:id` manage authored strategies and the operator review queue.
 - Durable tables live in the profile SQLite journal. The projection outbox uses a stable source revision as the HiveMem idempotency key. Identity, profile administration, tool grants, and task cancellation remain with their host owners.
 
