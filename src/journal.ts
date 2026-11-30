@@ -1,9 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import type { SqliteDatabase } from '@hivemagnus/ardent/plugin-sdk';
 import { z } from 'zod';
 import { modeSchema, strategySchema, type Mode } from './engine.js';
 import { beliefSchema, beliefStatusSchema, type Belief, type BeliefStatus } from './beliefs.js';
 import type { ScreenRecord, ScreenVerdict, StrategyRecord } from './screen.js';
+
+/**
+ * The SQLite surface the journal uses. Ardent's plugin-sdk `SqliteDatabase` satisfies it, and so does any
+ * synchronous driver with the same prepare/exec/transaction shape, so non-Ardent hosts can embed the journal.
+ */
+export type JournalDatabase = {
+  exec(sql: string): unknown;
+  prepare(sql: string): {
+    run(...params: any[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+    get(...params: any[]): unknown;
+    all(...params: any[]): unknown[];
+  };
+  transaction<T>(fn: () => T): () => T;
+};
 
 const policy = z.object({
   revision: z.string(),
@@ -61,7 +74,7 @@ const reviewRow = z.object({
 
 export class Journal {
   constructor(
-    readonly db: SqliteDatabase,
+    readonly db: JournalDatabase,
     private readonly mirror?: (run: string, kind: string, data: Record<string, unknown>) => void,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS lucent_events_v1(
