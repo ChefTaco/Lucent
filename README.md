@@ -4,7 +4,7 @@ Lucent is an optional Ardent extension for studying how an agent selects evidenc
 
 ## Try a study
 
-Choose a profile with the candidate Ardent runtime and a configured llama.cpp-compatible provider. Open its Cognitive Lab and select **Run evidence-selection study**. After the study, select **Refresh evidence** to inspect predictions, answers, source references, model identity, and usage. **Challenge effective-date selection** submits an ordinary source-packet task and links the independent answer-line assessment to the belief supplied on that task.
+In HiveXUI, open **Fleet → Ardent profiles → New Agent**, choose a node with the reviewed Lucent package, and select **Enable Lucent** on the Model step. Use a llama.cpp-compatible provider and enable a study mode through the profile CLI after deployment. Open its Cognitive Lab and select **Run evidence-selection study**. After the study, select **Refresh evidence** to inspect predictions, answers, source references, model identity, and usage. **Challenge effective-date selection** submits an ordinary source-packet task and links the independent answer-line assessment to the belief supplied on that task.
 
 Open **Cross-host comparison** to inspect a matched report. Opening the Lab from a project also enables **Save report to project**. The server checks the assignment matrix and matched inputs and stores the report as a project attachment. The report includes unsuccessful assignments and its author's limitations.
 
@@ -26,9 +26,9 @@ plugins:
   - '@hivemagnus/lucent'
 ```
 
-Restart that profile's gateway. The development integration requires the Ardent candidate with versioned extension capabilities, model-boundary and direct-task completion observers, and the private-memory projection method. The package's 3.6.0 peer identifies the SDK base. The released 3.6.0 runtime alone lacks these additional features. Source disposition reports also require the Emberfold compatibility extension. Older fitters report an unavailable reason.
+Restart the profile gateway. Lucent requires Ardent 3.7.0 or later in the 3.x line. Ardent supplies versioned capabilities, model-boundary observations, direct-task completion and private-memory projection. Emberfold 0.6.0 supplies fitted-message source dispositions.
 
-For managed agent definitions, the Studio deploy form offers Lucent when Magnus reports the reviewed archive on the selected node. Both the preflight and install use its version, npm archive integrity, and package-tree digest. On a test installation a dedicated profile can instead load a local candidate. Keep the candidate files available across profile restarts.
+For managed agent definitions, the Studio deploy form offers Lucent when Magnus reports the reviewed archive on the selected node. Both the preflight and install use its version, npm archive integrity, and package-tree digest. The node retains the reviewed package across profile restarts.
 
 ## Profile commands
 

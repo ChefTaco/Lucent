@@ -28,16 +28,18 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@hivemagnus/ardent": "3.6.0"
+    "@hivemagnus/ardent": "^3.7.0"
   },
   "devDependencies": {
-    "@hivemagnus/ardent": "3.6.0",
+    "@hivemagnus/ardent": "3.7.0",
     "@types/node": "24.19.2",
     "typescript": "6.0.3"
   },
-  "peerDependenciesMeta": {
-    "@hivemagnus/ardent": {
-      "optional": true
-    }
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ChefTaco/Lucent.git"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

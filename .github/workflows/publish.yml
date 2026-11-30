@@ -1,0 +1,34 @@
+name: Publish Lucent
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm test
+      - name: Publish the tested archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+          receipt=$(npm pack --json)
+          archive=$(jq -r '.[0].filename' <<<"$receipt")
+          integrity=$(jq -r '.[0].integrity' <<<"$receipt")
+          if existing=$(npm view "@hivemagnus/lucent@$version" dist.integrity 2>/dev/null); then
+            test "$existing" = "$integrity"
+          else
+            npm publish "$archive" --access public --provenance
+          fi

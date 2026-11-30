@@ -178,7 +178,7 @@ export default function lucent(): CognitivePlugin {
       const unavailable =
         event.stage === 'prepared'
           ? []
-          : ['reportedModel', 'promptTokens', 'completionTokens'].filter((key) => event[key] == null);
+          : (['reportedModel', 'promptTokens', 'completionTokens'] as const).filter((key) => event[key] == null);
       db.append(ctx.task.id, 'model_' + event.stage, {
         ...event,
         session: ctx.task.session_id,
