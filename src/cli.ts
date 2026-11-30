@@ -5,7 +5,7 @@ import { modeSchema } from './engine.js';
 import { reviewStatusSchema } from './journal.js';
 
 export const lucentCommand: ArdentCliCommand = {
-  description: 'Lucent status, mode, study, cancel, evidence, beliefs, strategies, review, and rollback (JSON)',
+  description: 'Lucent status, mode, calibrate, study, cancel, evidence, beliefs, strategies, review, and rollback (JSON)',
   async run({ config, env, words, print }) {
     const token = env[config.api.token_env];
     if (!token) throw Error('Management token is unavailable');
@@ -24,6 +24,10 @@ export const lucentCommand: ArdentCliCommand = {
       method = 'POST';
       path = api + 'tasks';
       body = { prompt: '/lucent study evidence-selection', idempotency_key: crypto.randomUUID() };
+    } else if (action === 'calibrate') {
+      method = 'POST';
+      path = api + 'tasks';
+      body = { prompt: '/lucent calibrate evidence-selection', idempotency_key: crypto.randomUUID() };
     } else if (action === 'challenge') {
       method = 'POST';
       path = api + 'tasks';
@@ -71,7 +75,7 @@ export const lucentCommand: ArdentCliCommand = {
       } else throw Error('Use lucent review list [status]|approve <id> [note]|reject <id> [note]');
     } else if (action !== 'status')
       throw Error(
-        'Use lucent status|mode|study|challenge|resolve|cancel|evidence|beliefs|strategies|review|rollback',
+        'Use lucent status|mode|calibrate|study|challenge|resolve|cancel|evidence|beliefs|strategies|review|rollback',
       );
     const response = await fetch(new URL(path, 'http://127.0.0.1:' + config.api.port), {
       method,

@@ -11,7 +11,8 @@
     "./comparison": "./dist/comparison.js",
     "./style": "./dist/style.js",
     "./beliefs": "./dist/beliefs.js",
-    "./screen": "./dist/screen.js"
+    "./screen": "./dist/screen.js",
+    "./stats": "./dist/stats.js"
   },
   "files": [
     "dist",

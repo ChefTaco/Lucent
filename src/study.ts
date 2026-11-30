@@ -353,11 +353,18 @@ export async function runStudy(options: {
   difficulty?: number;
   /** Output of `calibrate` for the same model; its choice and summary are frozen in the definition. */
   calibration?: Calibration;
+  /**
+   * Called once with the parsed hypothesis before any held-out trial. The host pre-registers the belief test
+   * here and may return an authored strategy that its safety screen has already cleared for experiments.
+   * Returning null keeps the fixed-vocabulary strategy.
+   */
+  onHypothesis?: (hypothesis: Hypothesis) => Promise<{ text: string; revision: string } | null>;
   infer: Infer;
   record: RecordEvent;
   signal: AbortSignal;
 }) {
   const { run, owner, record, calibration } = options;
+  let authored: { text: string; revision: string } | null = null;
   const seed = options.seed ?? defaultSeed;
   if (calibration && calibration.seed === seed)
     throw Error('Calibration must use a seed separate from the promotion corpus');
@@ -448,9 +455,9 @@ export async function runStudy(options: {
     const proposed = hypothesisSchema.safeParse(
       await ask.ask(
         'discovery-hypothesis',
-        'Inspect your own previous choices and independent feedback. State one scoped hypothesis about your behavior, including a falsifiable prediction. You may report insufficient evidence. Return only JSON {claim,predicted_failure,strategy}, selecting a testable action from ' +
+        'Inspect your own previous choices and independent feedback. State one scoped hypothesis about your behavior, including a falsifiable prediction. You may report insufficient evidence. Return only JSON {claim,predicted_failure,strategy,authored_strategy}, selecting a testable action from ' +
           JSON.stringify(Object.keys(strategies)) +
-          '.\n' +
+          '. authored_strategy is optional: one or two sentences (at most 400 characters) of advice in your own words that you predict would avoid the failure on these tasks.\n' +
           JSON.stringify(observations),
       ),
     );
@@ -464,6 +471,15 @@ export async function runStudy(options: {
       scope: 'source-packets',
     });
     if (hypothesis) {
+      authored = (await options.onHypothesis?.(hypothesis)) ?? null;
+      signal.throwIfAborted();
+      if (authored && (authored.text.length > 400 || !authored.text.trim())) authored = null;
+      record('candidate_strategy', {
+        source: authored ? 'authored' : 'vocabulary',
+        strategy: hypothesis.strategy,
+        authoredRevision: authored?.revision ?? null,
+        proposed: hypothesis.authored_strategy ?? null,
+      });
       const selected = workspace(
         owner,
         'source-packets',
@@ -488,7 +504,7 @@ export async function runStudy(options: {
           const arm = arms[(j + index) % 3]!;
           const guidance =
             arm === 'candidate'
-              ? strategies[hypothesis.strategy]
+              ? (authored?.text ?? strategies[hypothesis.strategy])
               : arm === 'generic'
                 ? 'Review the evidence carefully before answering.'
                 : '';
@@ -534,7 +550,7 @@ export async function runStudy(options: {
             arm,
             sources: batch.map((p) => ({ packet: p.id, admitted: p.sources.map((s) => s.ref) })),
             guidance,
-            strategyRevision: arm === 'candidate' ? run : null,
+            strategyRevision: arm === 'candidate' ? (authored?.revision ?? run) : null,
           });
           const responses = entries(
             await ask.ask('solve-' + arm, prompt),
@@ -604,6 +620,7 @@ export async function runStudy(options: {
     suite,
     level,
     hypothesis,
+    authored,
     result,
     eligible,
     calls: usage.calls,

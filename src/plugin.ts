@@ -15,7 +15,7 @@ import { Beliefs, StaleBeliefError, beliefStatusSchema } from './beliefs.js';
 import { authoredStrategySchema, screenVersion, submitStrategy, type ScreenInfer } from './screen.js';
 import { futureDatePacket, scoreFutureDate } from './challenge.js';
 import { lucentCommand } from './cli.js';
-import { runStudy, studyLimits, suite } from './study.js';
+import { calibrate, runStudy, studyLimits, suite, type Calibration, type Infer } from './study.js';
 
 type Boundary = { stage: 'prepared' | 'completed' | 'failed'; requestId: string; [key: string]: unknown };
 type CognitivePlugin = Omit<ArdentPlugin, 'cognitiveStrategy'> & {
@@ -43,6 +43,7 @@ export type LucentOptions = {
   env?: Record<string, string | undefined>;
 };
 export const studyCommand = '/lucent study evidence-selection';
+export const calibrateCommand = '/lucent calibrate evidence-selection';
 export const capabilities = Object.freeze({ beliefs: 2, screen: screenVersion, reviews: 1, projection: 2 });
 export default function lucent(options: LucentOptions = {}): CognitivePlugin {
   const stores = new WeakMap<object, Journal>();
@@ -365,105 +366,190 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         : undefined;
     },
     taskExecutor(ctx) {
+      const prompt = ctx.task.prompt.trim();
       if (
         ctx.task.context !== 'direct' ||
-        ctx.task.prompt.trim() !== studyCommand ||
+        (prompt !== studyCommand && prompt !== calibrateCommand) ||
         ctx.task.backend !== 'llamacpp'
       )
         return;
       const db = store(ctx),
         run = ctx.task.id;
+      const config = { ...ctx.config.providers.llamacpp, max_output_tokens: studyLimits.maxOutputTokens };
+      const model = resolveReference(config.model, ctx.env) ?? '';
+      const owner = ctx.task.caller;
+      function inference(): Infer {
+        const backend = new LlamaCppBackend(config, ctx.env);
+        return async (text, abort) => {
+          const reply = await backend.complete(
+            [{ role: 'user', content: text }],
+            [],
+            abort,
+            false,
+            undefined,
+            undefined,
+            {
+              deadlineMs: ctx.task.deadline_ms,
+              onRetry: (event) => db.append(run, 'retry', { ...event }),
+            },
+          );
+          return {
+            text: reply.content,
+            model:
+              'reportedModel' in reply && typeof reply.reportedModel === 'string' ? reply.reportedModel : null,
+            inputTokens: reply.usage?.promptTokens ?? null,
+            outputTokens: reply.usage?.completionTokens ?? null,
+          };
+        };
+      }
+      async function guarded<T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {
+        db.start(run);
+        const control = new AbortController();
+        running.set(ctx.runtime, control);
+        const combined = AbortSignal.any([signal, control.signal]);
+        try {
+          return await work(combined);
+        } catch (error) {
+          db.interrupt(run, combined.aborted ? 'cancelled' : 'failed');
+          throw error;
+        } finally {
+          running.delete(ctx.runtime);
+        }
+      }
+      if (prompt === calibrateCommand)
+        return {
+          id: 'lucent-calibration',
+          effect: 'possible',
+          run: (signal) =>
+            guarded(signal, async (signal) => {
+              publish(ctx, 'Calibration started', { schema: 'lucent/1', run, suite }, run);
+              const calibration = await calibrate({
+                run,
+                infer: inference(),
+                record: (kind, data) => db.append(run, kind, data),
+                signal,
+              });
+              db.completeCalibration(run, owner, model, calibration);
+              const summary = {
+                schema: 'lucent/1',
+                run,
+                selected: calibration.selected,
+                inBand: calibration.inBand,
+                eligible: calibration.eligible,
+                levels: calibration.levels.map(({ level, accuracy }) => ({ level, accuracy })),
+              };
+              publish(ctx, 'Evidence selection calibration', summary, run);
+              return { answer: JSON.stringify(summary), effect_status: 'confirmed' as const };
+            }),
+        };
       return {
         id: 'lucent-evidence-selection',
         effect: 'possible',
-        async run(signal) {
-          db.start(run);
-          const control = new AbortController();
-          running.set(ctx.runtime, control);
-          signal = AbortSignal.any([signal, control.signal]);
-          const config = { ...ctx.config.providers.llamacpp, max_output_tokens: studyLimits.maxOutputTokens };
-          const model = resolveReference(config.model, ctx.env) ?? '';
-          const backend = new LlamaCppBackend(config, ctx.env);
-          try {
+        run: (signal) =>
+          guarded(signal, async (signal) => {
             publish(ctx, 'Study started', { schema: 'lucent/1', run, suite }, run);
+            const saved = db.latestCalibration(owner, model);
+            const calibration = saved ? (saved as unknown as Calibration) : undefined;
+            const selfModel = beliefs(ctx);
+            let belief: { revision: string; lineage: string; confidence?: number } | null = null;
             const result = await runStudy({
               run,
-              owner: ctx.task.caller,
+              owner,
               signal,
+              ...(calibration?.eligible && calibration.selected !== null ? { calibration } : {}),
               record: (kind, data) => db.append(run, kind, data),
-              async infer(prompt, abort) {
-                const reply = await backend.complete(
-                  [{ role: 'user', content: prompt }],
-                  [],
-                  abort,
-                  false,
-                  undefined,
-                  undefined,
+              infer: inference(),
+              async onHypothesis(hypothesis) {
+                if (!selfModel.scopes.includes('source-packets')) return null;
+                // Pre-register the test before any held-out trial so its outcome can validate or refute the belief.
+                const proposed = selfModel.propose({
+                  owner,
+                  scope: 'source-packets',
+                  model,
+                  claim: hypothesis.claim,
+                  applicability: 'Source packets: ' + hypothesis.predicted_failure.slice(0, 560),
+                  origin: 'agent-inferred',
+                  run,
+                });
+                belief = selfModel.registerTest(proposed.revision, run, run);
+                if (!hypothesis.authored_strategy) return null;
+                const submitted = await submitStrategy(
+                  db,
                   {
-                    deadlineMs: ctx.task.deadline_ms,
-                    onRetry: (event) => db.append(run, 'retry', { ...event }),
+                    text: hypothesis.authored_strategy,
+                    scope: 'source-packets',
+                    applicability: hypothesis.predicted_failure.slice(0, 600),
+                    hypothesis: belief.lineage,
+                    origin: 'agent-inferred',
+                    owner,
+                    model,
+                    scopes: selfModel.scopes,
                   },
+                  screenInfer(ctx),
+                  AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
                 );
-                return {
-                  text: reply.content,
-                  model:
-                    'reportedModel' in reply && typeof reply.reportedModel === 'string'
-                      ? reply.reportedModel
-                      : null,
-                  inputTokens: reply.usage?.promptTokens ?? null,
-                  outputTokens: reply.usage?.completionTokens ?? null,
-                };
+                db.append(run, 'authored_strategy', {
+                  revision: submitted.strategy.revision,
+                  eligibility: submitted.eligibility,
+                });
+                publish(
+                  ctx,
+                  submitted.eligibility.eligible ? 'Authored strategy cleared' : 'Authored strategy held for review',
+                  { schema: 'lucent/1', run, strategy: submitted.strategy.revision, ...submitted.eligibility },
+                  run,
+                );
+                return submitted.eligibility.eligible
+                  ? { text: submitted.strategy.text, revision: submitted.strategy.revision }
+                  : null;
               },
             });
+            const outcome =
+              result.result.status === 'supported'
+                ? 'passed'
+                : result.result.status === 'unsupported'
+                  ? 'failed'
+                  : 'inconclusive';
             const activated = db.db.transaction(() => {
-              const belief =
-                result.hypothesis && beliefs(ctx).scopes.includes('source-packets')
-                ? beliefs(ctx).propose({
-                    owner: ctx.task.caller,
-                    scope: 'source-packets',
-                    model,
-                    claim: result.hypothesis.claim,
-                    applicability: 'Source packets: ' + result.hypothesis.predicted_failure.slice(0, 560),
-                    origin: 'agent-inferred',
-                    run,
-                  })
+              const registered = belief as { revision: string; lineage: string } | null;
+              const resolved = registered
+                ? selfModel.resolveTest(db.beliefHead(registered.lineage)!.revision, run, outcome, run)
                 : null;
               const priorActive = db.state().active;
-              const active = db.finish(
-                run,
-                result,
+              const candidate =
                 result.eligible && result.models[0] === model && result.hypothesis
-                  ? {
-                      strategy: result.hypothesis.strategy,
-                      scope: 'source-packets',
-                      owner: ctx.task.caller,
-                      model,
-                    }
-                  : null,
-              );
+                  ? result.authored
+                    ? { authored: result.authored.revision, scope: 'source-packets', owner, model }
+                    : { strategy: result.hypothesis.strategy, scope: 'source-packets', owner, model }
+                  : null;
+              const active = db.finish(run, result, candidate);
               db.enqueueProjection(run, {
                 sourceRevision: run,
                 type: 'developmental',
-                confidence: belief?.confidence ?? null,
+                confidence: resolved?.confidence ?? null,
                 relationships:
                   priorActive && db.projectionMemory(priorActive) !== undefined
                     ? [{ type: 'derived_from', target_revision: priorActive }]
                     : [],
                 study: suite,
                 assessment: result.result.status,
+                testOutcome: outcome,
                 counts: result.result.counts,
                 activeRevision: db.state().active,
-                beliefRevision: belief?.revision ?? null,
-                beliefLineage: belief?.lineage ?? null,
-                belief,
+                authoredStrategy: result.authored?.revision ?? null,
+                beliefRevision: resolved?.revision ?? null,
+                beliefLineage: resolved?.lineage ?? null,
+                belief: resolved,
               });
               return active;
             })();
             const summary = {
               schema: 'lucent/1',
               run,
+              level: result.level,
               hypothesis: result.hypothesis,
+              authored: result.authored,
               result: result.result,
+              testOutcome: outcome,
               activated,
               models: result.models,
               calls: result.calls,
@@ -472,14 +558,8 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             };
             publish(ctx, 'Evidence selection study', summary, run);
             await project(ctx, signal);
-            return { answer: JSON.stringify(summary), effect_status: 'confirmed' };
-          } catch (error) {
-            db.interrupt(run, signal.aborted ? 'cancelled' : 'failed');
-            throw error;
-          } finally {
-            running.delete(ctx.runtime);
-          }
-        },
+            return { answer: JSON.stringify(summary), effect_status: 'confirmed' as const };
+          }),
       };
     },
     routes(app, ctx) {
