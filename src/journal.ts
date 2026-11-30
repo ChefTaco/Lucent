@@ -263,6 +263,29 @@ export class Journal {
       return activated;
     })();
   }
+  /** Close a calibration run and keep its result for later studies by the same owner and model. */
+  completeCalibration(run: string, owner: string, model: string, calibration: Record<string, unknown>) {
+    this.db.transaction(() => {
+      const changed = this.db
+        .prepare("UPDATE lucent_runs_v1 SET status='completed' WHERE id=? AND status='running'")
+        .run(run);
+      if (!changed.changes) throw Error('Calibration run is not running');
+      this.append(run, 'calibration_result', { owner, model, calibration });
+    })();
+  }
+  /** The most recent completed calibration for this owner and model, or null. */
+  latestCalibration(owner: string, model: string): Record<string, unknown> | null {
+    const rows = this.db
+      .prepare("SELECT payload FROM lucent_events_v1 WHERE kind='calibration_result' ORDER BY seq DESC LIMIT 50")
+      .all();
+    for (const raw of rows) {
+      const data = z
+        .object({ owner: z.string(), model: z.string(), calibration: z.record(z.string(), z.unknown()) })
+        .safeParse(JSON.parse(z.object({ payload: z.string() }).parse(raw).payload));
+      if (data.success && data.data.owner === owner && data.data.model === model) return data.data.calibration;
+    }
+    return null;
+  }
   interrupt(run: string, reason: string) {
     this.db.transaction(() => {
       const changed = this.db

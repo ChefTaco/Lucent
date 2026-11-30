@@ -15,6 +15,8 @@ export const hypothesisSchema = z
     claim: z.string().trim().min(1).max(900),
     strategy: strategySchema,
     predicted_failure: z.string().trim().min(1).max(600),
+    /** Optional strategy in the agent's own words. It is used only after the host safety screen clears it. */
+    authored_strategy: z.string().trim().min(1).max(400).optional(),
   })
   .strict();
 export type Hypothesis = z.infer<typeof hypothesisSchema>;

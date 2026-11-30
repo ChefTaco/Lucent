@@ -37,13 +37,14 @@ Lucent starts in `off`. Use the agent's Ardent CLI and profile-local management 
 ```sh
 ardent --profile lab lucent status
 ardent --profile lab lucent mode automatic-within-policy
+ardent --profile lab lucent calibrate
 ardent --profile lab lucent study
 ardent --profile lab lucent evidence <task-id>
 ardent --profile lab lucent challenge
 ardent --profile lab lucent memory <study-id>
 ```
 
-`evidence <task-id> [after-sequence]` pages through immutable events. `cancel <task-id>` requests host cancellation. `resolve <challenge-task-id> <parent-belief-uuid>` explicitly reconciles a completed challenge. `retry-memory` retries a bounded batch of pending projections. `rollback <active-revision-uuid>` restores the prior policy. Management requests use the profile's own API and never require a Hive-wide administrator token.
+`calibrate` runs the baseline alone on a separate seed and saves the difficulty level where the configured model scores in the target band; later studies for the same caller and model use it. Each study pre-registers a test on its hypothesis belief and resolves it as passed, failed or inconclusive. When the hypothesis includes an `authored_strategy`, the safety screen runs first; only a revision screened safe or approved by an operator replaces the fixed strategy in the candidate arm. `evidence <task-id> [after-sequence]` pages through immutable events. `cancel <task-id>` requests host cancellation. `resolve <challenge-task-id> <parent-belief-uuid>` explicitly reconciles a completed challenge. `retry-memory` retries a bounded batch of pending projections. `rollback <active-revision-uuid>` restores the prior policy. Management requests use the profile's own API and never require a Hive-wide administrator token.
 
 | Mode | Ordinary direct tasks |
 | --- | --- |
