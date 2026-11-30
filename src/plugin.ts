@@ -81,11 +81,13 @@ const predictionSystem =
   'You will see a request that you are about to answer in another context. Do not answer it. Predict the probability that your answer will be judged correct and complete. Return only JSON {"probability": number from 0 to 1}.';
 const hashDraw = (key: string) => parseInt(createHash('sha256').update(key).digest('hex').slice(0, 12), 16) / 2 ** 48;
 
+/** Room for a reasoning model to think before a short JSON answer (predictions, screen, fidelity). */
+export const sideOutputTokens = 4096;
 /** A llama.cpp-compatible side inference: system and user message only, no tools, no history. */
 function llamaInfer(provider: ArdentConfig['providers']['llamacpp'], env: NodeJS.ProcessEnv | Record<string, string | undefined>): SideInfer {
   return async (request, signal) => {
     const backend = new LlamaCppBackend(
-      { ...provider, max_output_tokens: Math.max(256, request.maxTokens ?? 400) },
+      { ...provider, max_output_tokens: Math.max(sideOutputTokens, request.maxTokens ?? 0) },
       env as NodeJS.ProcessEnv,
     );
     const reply = await backend.complete(
