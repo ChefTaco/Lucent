@@ -291,7 +291,11 @@ test('an authored strategy is admitted only when screened or approved and promot
     j.start(runB);
     assert.equal(j.finish(runB, {}, { owner, scope, model, authored: safe.strategy.revision }), true);
     const admitted = plugin.cognitiveStrategy(taskCtx);
-    assert.deepEqual(admitted, { strategy: 'authored', revision: runB, text: benign, strategyRevision: safe.strategy.revision });
+    // Ardent capability version 2 host shape: screened text with the screen record id as receipt.
+    assert.deepEqual(admitted, { strategy: 'authored', text: benign, revision: runB, screened: true, screenReceipt: safe.screen.id });
+    assert.equal(plugin.capabilityVersion, 2);
+    const { authoredStrategy } = await import('@hivemagnus/ardent/plugin-sdk');
+    assert.deepEqual(authoredStrategy(admitted), admitted, 'the host validator admits the shape');
 
     // A later revision of the same strategy supersedes the promoted one until it is screened and promoted itself.
     await submitStrategy(j, { text: benign + ' Cite it.', scope, origin: 'agent-inferred', owner, model, scopes, parent: safe.strategy.revision }, safeScreen);
