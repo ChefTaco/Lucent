@@ -78,8 +78,9 @@ export const studyLimits = {
   batches: (studyDesign['held-out'].packets + studyDesign.regression.packets) / 4,
   batchSize: 4,
   forecastRetries: 1,
-  wallMs: 60 * 60_000,
-  maxOutputTokens: 1024,
+  /** Reasoning models spend most of a reply thinking; a 1024-token cap left every answer empty on one. */
+  wallMs: 150 * 60_000,
+  maxOutputTokens: 8192,
   maxPromptBytes: 32768,
   concurrency: 1,
 };
@@ -95,7 +96,7 @@ export const calibrationLimits = {
   calls: 24,
   batchSize: 4,
   packetsPerLevel: 12,
-  wallMs: 30 * 60_000,
+  wallMs: 60 * 60_000,
   maxPromptBytes: 32768,
 };
 export function decode(text: string): unknown {
@@ -163,6 +164,11 @@ function session(options: {
           outputTokens: measurement.outputTokens,
           outputDigest: hash(measurement.text),
         });
+        if (!measurement.text.trim()) {
+          // An empty reply that used output tokens usually means a reasoning model spent its whole budget thinking.
+          record('call_error', { call, label, reason: 'empty-output', outputTokens: measurement.outputTokens });
+          return null;
+        }
         return decode(measurement.text);
       } catch {
         record('call_error', {

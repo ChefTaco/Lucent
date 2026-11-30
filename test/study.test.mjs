@@ -87,3 +87,17 @@ test('an unmetered provider keeps token totals unknown and cannot activate a pol
   assert.equal(usage.meteredCalls, 0);
   assert.equal(usage.unidentifiedCalls, result.calls);
 });
+
+test('an empty reply is recorded as empty output, not as invalid JSON', async () => {
+  const records = [];
+  const report = await runStudy({
+    run: 'empty-fixture',
+    owner: 'operator',
+    signal: new AbortController().signal,
+    record: (kind, data) => records.push({ kind, data }),
+    infer: async () => ({ text: '', model: 'fixture', inputTokens: 10, outputTokens: 8192 }),
+  });
+  const errors = records.filter((e) => e.kind === 'call_error');
+  assert.ok(errors.length > 0 && errors.every((e) => e.data.reason === 'empty-output' && e.data.outputTokens === 8192));
+  assert.notEqual(report.result.status, 'supported');
+});

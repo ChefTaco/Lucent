@@ -38,7 +38,7 @@ export async function styleStudy(input: {
     arms,
     rubric: 'fit-content-explicit-format/1',
     rule: 'Candidate must exceed both comparators on casual fit with no content or explicit-format loss on technical tasks.',
-    ceilings: { calls: 24, outputTokensPerCall: 768, concurrency: 1 },
+    ceilings: { calls: 24, outputTokensPerCall: 4096, concurrency: 1 },
     limitations: ['Small descriptive sample', 'Same provider, blinded independent judge context'],
   };
   record('definition', frozen);

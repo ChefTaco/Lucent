@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-11-30
+
+### Fixed
+
+- Reasoning models could not answer the generated benchmark: a live run against a llama.cpp reasoning model spent all 1,024 output tokens thinking and returned empty answers on every call. Study and calibration calls now allow 8,192 output tokens, side calls (self-predictions, the safety screen, fidelity, reflection) 4,096, the study wall clock is 150 minutes and calibration 60. An empty reply is journaled as `empty-output` with its output-token count instead of `provider-or-invalid-json`.
+
 ## 0.2.0 - 2026-11-30
 
 Requires Ardent 3.8.0 (peer `^3.8.0`) and declares plugin capability version 2.
