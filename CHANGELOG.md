@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 - 2026-11-30
 
-The package version stays 0.1.0 until release. Requires Ardent 3.8.0 (peer `^3.8.0`) and declares plugin capability version 2.
+Requires Ardent 3.8.0 (peer `^3.8.0`) and declares plugin capability version 2.
 
 ### Added
 
@@ -12,6 +12,10 @@ The package version stays 0.1.0 until release. Requires Ardent 3.8.0 (peer `^3.8
 - Scheduled reflection (`plugin.lucent.reflect`): proposes agent-inferred hypotheses from discrepancies, screens authored strategies, pre-registers tests and queues studies (`GET /study-requests`); studies take a queued hypothesis instead of running discovery.
 - Attention fidelity: self-reported influential sources compared with a bounded context-withholding replay, stored per task (`GET /fidelity`), with Emberfold manifest references and explicit limitations.
 - `GET /discrepancies`, `GET /fidelity`, `GET /study-requests`, `POST /feedback`; `GET /status` adds `settings` and `observation` counts. CLI: `discrepancies`, `fidelity`, `feedback`, `study-requests`.
+
+### Added for embedding hosts
+
+- `./journal`, `./monitor` and `./corpus` exports. The journal accepts any synchronous SQLite driver with Ardent's `prepare`/`exec`/`transaction` shape (`JournalDatabase`), so research hosts outside Ardent can use the real journal, beliefs and screen.
 
 ### Changed
 
