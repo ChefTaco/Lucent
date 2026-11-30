@@ -101,3 +101,13 @@ test('calibrations are kept per owner and model, and a pre-registered study test
   assert.equal(resolved.status, 'refuted');
   assert.deepEqual(resolved.tests, [{ study: 'study-1', outcome: 'failed' }]);
 });
+
+test('forecast prompts never carry the answer instruction', async () => {
+  const { prompts } = await study(async () => null);
+  const forecasts = prompts.filter((p) => p.label.startsWith('forecast'));
+  assert.ok(forecasts.length > 0);
+  for (const p of forecasts) {
+    assert.ok(!p.prompt.includes('{id,ref,value}'), p.label);
+    assert.ok(p.prompt.includes('Do NOT solve them now'), p.label);
+  }
+});

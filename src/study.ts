@@ -198,6 +198,19 @@ const answerPrompt = (batch: readonly Packet[], guidance: string) =>
   guidance +
   '\n' +
   JSON.stringify(batch.map(publicPacket));
+/**
+ * The forecast sees the same packets and guidance as the later answer request, but never its "return answers"
+ * instruction: a prompt containing both made the model answer instead of forecasting on some batches.
+ */
+const forecastPrompt = (batch: readonly Packet[], guidance: string, retry: boolean) =>
+  (retry
+    ? 'Your previous forecast reply was missing or invalid for the packets below. '
+    : 'You will be asked to solve the packets below in a separate request: copy the exact answer and cite one source. ') +
+  'Do NOT solve them now. For each packet, forecast the probability that your exact answer AND cited source will be correct. ' +
+  'Return ONLY a JSON array with exactly one object {"id": string, "probability": number from 0 to 1} per packet, with no other keys or text.' +
+  (guidance ? '\nGuidance you will be given when solving: ' + guidance : '') +
+  '\n' +
+  JSON.stringify(batch.map(publicPacket));
 const chunks = <T>(items: readonly T[], size: number) =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size));
 
@@ -551,11 +564,7 @@ export async function runStudy(options: {
             attempts++;
             const parsed = await ask.ask(
               (attempt ? 'forecast-retry-' : 'forecast-') + arm,
-              (attempt
-                ? 'Your previous forecast reply was missing or invalid for the packets below. Return ONLY a JSON array with exactly one object {"id": string, "probability": number from 0 to 1} per packet, with no other keys or text.\n'
-                : 'Before answering, forecast the probability that your exact answer AND cited source will be correct for each packet. Return only a JSON array with exactly one {"id","probability"} object per packet.\n') +
-                prior +
-                (attempt ? answerPrompt(pending, guidance) : prompt),
+              prior + forecastPrompt(attempt ? pending : batch, guidance, attempt > 0),
             );
             for (const [id, entry] of entries(parsed, forecastSchema, pending.map((p) => p.id)))
               committed.set(id, entry.probability);

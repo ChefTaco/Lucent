@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-11-30
+
+### Fixed
+
+- Forecast prompts no longer embed the answer request's "return a JSON array of {id,ref,value}" instruction. In a live study the model answered instead of forecasting on 7 of 27 forecast batches, which left a quarter of the forecasts missing and made promotion impossible. Forecasts still see the same packets and guidance as the answer request.
+
 ## 0.2.1 - 2026-11-30
 
 ### Fixed
