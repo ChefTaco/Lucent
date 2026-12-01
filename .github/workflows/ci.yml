@@ -20,6 +20,7 @@ jobs:
       - run: bash scripts/scan-secrets.sh
       - run: bash scripts/check-private-data.sh
       - run: node --test scripts/test-privacy-policy.mjs
+      - run: bash scripts/privacy-fail-closed.test.sh
   test:
     runs-on: ubuntu-24.04
     strategy:
