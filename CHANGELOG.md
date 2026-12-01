@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- README: **Try a study** follows the current UI (Magnus → Ardent → New Agent, mode change and calibration in the Cognitive Lab) and names the two settings a new agent needs, `providers.llamacpp.thinking: false` for reasoning models and `plugins_config.lucent.screen` for automatic strategy screening. The discovery section no longer says 0.2.0 is unreleased.
 - Study and calibration task executors declared a possible external effect, so Ardent recorded an interrupted, cancelled or failed run as `unknown`. A profile with an unknown task is never idle, so native backups were refused and an upgrade could be held. They now declare no external effect: their only writes are Lucent's own journal and the idempotent HiveMem projection outbox, and an interruption is still recorded in the Lucent journal.
 
 ## 0.2.2 - 2026-11-30
