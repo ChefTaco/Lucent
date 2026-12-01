@@ -23,6 +23,8 @@ the Cognitive Lab in HiveXUI. This repository is public and Apache-2.0; preserve
 | `src/comparison.ts`, `src/style.ts`, `src/interventions.ts`, `src/challenge.ts` | Matched host comparison, blinded style evaluation, delivery receipts and the recombination assay, the future-date challenge |
 | `test/` | `node:test` suites (`*.test.mjs`) that import the compiled `dist/`; `test/fixtures/screen-cases.json` holds the harmless and dangerous screen cases |
 | `scripts/screen-eval.mjs` | Manual measurement of a real screen model against those cases; needs an endpoint, so CI does not run it |
+| `.githooks/`, `scripts/check-private-data.sh`, `scripts/scan-secrets.sh`, `scripts/gitleaks.sh` | The commit and push hooks and the private-data and secret checks they run; `.gitleaks.toml` configures Gitleaks |
+| `scripts/test-privacy-policy.mjs`, `scripts/privacy-fail-closed.test.sh`, `scripts/test-gitleaks.sh` | Tests of those checks, with synthetic values in disposable repositories |
 | `ACCEPTANCE.md` | Which requirements have live coverage and which have fixture coverage only |
 
 ## Commands
@@ -32,13 +34,19 @@ runs both).
 
 ```bash
 npm ci
-npm test            # builds with tsc, then runs node --test test/*.test.mjs
-npm pack --dry-run  # after the build: lists what the published archive would contain
+npm run hooks:install  # once per clone: privacy and secret checks on commit and push
+npm test               # builds with tsc, then runs node --test test/*.test.mjs
+npm pack --dry-run     # after the build: lists what the published archive would contain
+npm run privacy:test   # tests of the privacy and secret checks
+npm run scan:secrets   # secret and private-infrastructure patterns in working and staged files
+npm run check:private  # forbidden paths and the optional .private-terms denylist
 ```
 
-These three are what `.github/workflows/ci.yml` runs. There is no separate lint step. A new test
-file must be `test/<name>.test.mjs` to be picked up, and imports `../dist/...`, so run it through
-`npm test` (or `npm run build` first).
+`.github/workflows/ci.yml` runs `npm ci`, `npm test` and `npm pack --dry-run` on both Node.js
+versions, and the two scans and their tests in a separate job. `.github/workflows/gitleaks.yml`
+scans the full history with Gitleaks. There is no separate lint step. A new test file must be
+`test/<name>.test.mjs` to be picked up, and imports `../dist/...`, so run it through `npm test`
+(or `npm run build` first).
 
 ## Privacy
 
@@ -57,8 +65,11 @@ notes, or real user data, in code, tests, fixtures, docs, or commit messages:
 - Lab evidence (study exports, comparison reports, `screen-eval` output, screenshots, logs) belongs
   in the ignored `output/` directory and is never committed. `ACCEPTANCE.md` describes what was
   observed without naming hosts, people or agents.
-- This repository has no commit or push hooks, so nothing checks these rules for you. Read the
-  staged diff and the commit message before every commit.
+- Install the hooks with `npm run hooks:install` and never bypass them (`--no-verify`). They run
+  `scripts/check-private-data.sh` (forbidden paths and the optional, gitignored `.private-terms`
+  denylist, also on commit messages), `scripts/scan-secrets.sh` and the pinned Gitleaks
+  (`scripts/gitleaks.sh`). Install Gitleaks first with `bash scripts/install-gitleaks.sh`; a
+  missing binary fails the hooks (see CONTRIBUTING.md).
 
 ## Ground rules
 
