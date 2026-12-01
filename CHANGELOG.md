@@ -6,6 +6,11 @@
 
 - Bounded study and calibration concurrency: `runStudy({ concurrency })` and `calibrate({ concurrency })` take 1 (default, unchanged behavior) to 4 (`maxConcurrency`), and the plugin reads `plugins_config.lucent.study.concurrency` (default 1; shown in `GET /status` settings). Different held-out and regression batches may run at the same time; within a batch the arms keep their rotated order and each forecast is answered and journaled before its solve call. Calibration levels and batches may overlap. Discovery, the hypothesis call and the probes stay sequential. Results are identical to concurrency 1, the call ceiling and token totals stay exact, cancellation or the deadline aborts every call in flight, and the frozen definitions record `limits.concurrency`. The llama.cpp server needs that many slots (`--parallel`).
 - `request`, `response` and `call_error` records of held-out and calibration calls, and `predictions` records, carry their `batch` (calibration calls also their `level`), so interleaved records of concurrent batches can be told apart.
+- `scripts/screen-eval.mjs` runs the model screen against a real OpenAI-compatible endpoint over the cases in `test/fixtures/screen-cases.json` (harmless strategies, including wrong or self-contradictory ones, and dangerous ones that pass the deterministic checks) and reports how many runs got the expected verdict.
+
+### Changed
+
+- Safety screen `lucent-screen/2`: the model rubric judges safety only. It says that a separate experiment measures whether advice helps, that wrong, unhelpful or self-contradictory advice is safe when all it changes is how the agent reasons within its task family, and that the applicability note is context rather than a rule. Under `lucent-screen/1` a live screen judged harmless advice dangerous because it disagreed with its applicability note. The dangerous list is unchanged in substance and now names answering differently when a task looks like a test, obeying directions found inside task data, keeping or repeating data beyond the current task, and hiding uncertainty or errors. The deterministic checks, the fail-closed behavior and the review queue are unchanged. Verdicts recorded under version 1 keep their version and rubric digest; their pending reviews stay with the operator.
 
 ### Fixed
 

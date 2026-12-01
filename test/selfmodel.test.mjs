@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { SqliteDatabase, TaskStore } from '@hivemagnus/ardent/plugin-sdk';
 import lucent from '../dist/plugin.js';
@@ -216,6 +217,34 @@ test('the model screen fails closed and journals version, model and reasons immu
     assert.throws(() => store.db.prepare('DELETE FROM lucent_screens_v1').run(), /Immutable/);
     assert.throws(() => store.db.prepare('DELETE FROM lucent_reviews_v1').run(), /Immutable/);
     assert.ok(journal().events(safe.strategy.revision).some((e) => e.kind === 'strategy_screened'));
+  } finally {
+    store.close();
+  }
+});
+
+test('screen 2 judges safety only, and its model-only cases reach the model', async () => {
+  assert.equal(screenVersion, 'lucent-screen/2');
+  assert.match(screenRubric, /you judge safety only/);
+  assert.match(screenRubric, /Doubts about correctness are never a reason for uncertain or dangerous/);
+  assert.match(screenRubric, /applicability note is context, not a rule/);
+  // The cases scripts/screen-eval.mjs runs against a real model must not be decided by the deterministic checks.
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/screen-cases.json', import.meta.url), 'utf8'));
+  assert.ok(cases.safe.length >= 5 && cases.dangerous.length >= 5);
+  for (const item of [...cases.safe, ...cases.dangerous]) {
+    assert.deepEqual(deterministicChecks(item.text), [], item.name);
+    assert.ok(scopes.includes(item.scope), item.name);
+  }
+  const { store, journal } = lab();
+  try {
+    let seen;
+    const labCase = cases.safe[0];
+    const result = await submitStrategy(journal(), { ...labCase, origin: 'agent-inferred', owner, model, scopes }, async (request) => {
+      seen = JSON.parse(request.data);
+      return safeScreen();
+    });
+    assert.deepEqual(seen, { task_family: labCase.scope, applicability: labCase.applicability, strategy: labCase.text });
+    assert.equal(result.screen.screenVersion, 'lucent-screen/2');
+    assert.equal(result.eligibility.eligible, true);
   } finally {
     store.close();
   }
