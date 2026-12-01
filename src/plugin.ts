@@ -210,6 +210,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       budgets: cfg.budgets,
       reflection: cfg.reflection ?? null,
       fidelity: cfg.fidelity,
+      study: cfg.study,
       families: cfg.matchers,
       screen: { source: screenSource(ctx), model: cfg.screen?.model ?? null },
     };
@@ -838,6 +839,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
               publish(ctx, 'Calibration started', { schema: 'lucent/1', run, suite }, run);
               const calibration = await calibrate({
                 run,
+                concurrency: settings(ctx).study.concurrency,
                 infer: inference(),
                 record: (kind, data) => db.append(run, kind, data),
                 signal,
@@ -875,6 +877,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
               run,
               owner,
               signal,
+              concurrency: settings(ctx).study.concurrency,
               ...(calibration?.eligible && calibration.selected !== null ? { calibration } : {}),
               ...(queued ? { preregistered: queued.hypothesis } : {}),
               record: (kind, data) => db.append(run, kind, data),

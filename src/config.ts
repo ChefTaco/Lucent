@@ -74,6 +74,15 @@ export const lucentSettingsSchema = z
       })
       .strict()
       .prefault({}),
+    /**
+     * Studies and calibrations. `concurrency` is how many held-out (or calibration) batches may be in flight at
+     * once, 1 to 4; within a batch each forecast still precedes its solve call. The llama.cpp server needs at
+     * least that many slots (`--parallel`); otherwise the extra requests only queue.
+     */
+    study: z
+      .object({ concurrency: z.number().int().min(1).max(4).default(1) })
+      .strict()
+      .prefault({}),
     /** Screen model, preferably a different model than the agent's. Uses the llama.cpp-compatible client. */
     screen: z
       .object({ base_url: z.string().url().max(500), model: z.string().min(1).max(200), api_key_env: envName.optional() })

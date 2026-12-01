@@ -76,7 +76,18 @@ Promotion also requires complete forecasts, identified single-model metered usag
 
 `calibrate()` from `@hivemagnus/lucent/study` runs the baseline alone on twelve evidence packets for each of the five difficulty levels. It uses a seed separate from the promotion corpus. It selects the level whose accuracy is closest to the middle of the 50–75% band. If no level falls inside the band, it selects the nearest level. Passing its result to `runStudy({ calibration })` freezes the level and the calibration summary in the study definition. Promotion then also requires that the calibration was metered and used the same model.
 
-The study uses independent inference contexts, sequential calls, an abortable one-hour deadline, and explicit prompt, output, and call limits. The definition records its worst-case call count (87), which must stay within the per-run ceiling of 96. There is one admitted study per profile. Restart interrupts unfinished studies. A retained policy applies only to matching caller, model and source-packet tasks. Study harness inferences invoke the configured backend directly and have separate receipts from ordinary Ardent model calls.
+The study uses independent inference contexts, an abortable 150-minute deadline (calibration 60 minutes), and explicit prompt, output, and call limits. The definition records its worst-case call count (87), which must stay within the per-run ceiling of 96. There is one admitted study per profile. Restart interrupts unfinished studies. A retained policy applies only to matching caller, model and source-packet tasks. Study harness inferences invoke the configured backend directly and have separate receipts from ordinary Ardent model calls.
+
+### Concurrency
+
+By default every call runs on its own, one after another. `runStudy({ concurrency })` and `calibrate({ concurrency })` accept 1 (default) to 4; in a profile, set `plugins_config.lucent.study.concurrency`. Only independent work overlaps:
+
+- In a study, different held-out and regression batches (different packets) run at the same time. Within a batch the arms keep their rotated order, and each arm's forecast is answered and journaled before that arm's solve call starts. Discovery, the hypothesis call and the diagnostic probes stay sequential.
+- In a calibration, any level and batch may overlap.
+
+Results do not depend on the setting: rows and levels are assembled in batch order. Call numbers are taken when a call starts, so the call ceiling and token totals stay exact. Records of overlapping calls interleave in the journal; `request`, `response` and `call_error` records carry the `batch` (and, in calibrations, `level`), and `predictions` carry the `batch`, so each batch can be followed on its own. The frozen definition records the setting in `limits.concurrency` (the calibration definition likewise). Cancellation, the deadline, or a failure in one batch aborts every call in flight, and no further call starts.
+
+The llama.cpp server needs at least as many slots as the concurrency (`llama-server --parallel N`, which splits the context size between slots, so raise `--ctx-size` to keep each slot's context); with fewer slots the extra requests only wait in the server's queue. A study makes at most 87 calls, of which 54 to 81 are held-out calls in 9 batches (two or three per arm); at concurrency 3 the held-out phase takes about a third as many call rounds, and a calibration's 15 calls at concurrency 4 take 4 rounds instead of 15. How much wall time that saves depends on how well the server batches parallel slots.
 
 ## Self-model and authored strategies
 
@@ -120,6 +131,7 @@ plugins_config:
     reflection: { every_minutes: 360, max_hypotheses: 1, launch_studies: false }   # absent = off
     fidelity: { max_claimed: 2, change_threshold: 0.6 }
     screen: { base_url: 'https://screen.example.com', model: screen-model, api_key_env: SCREEN_API_KEY }
+    study: { concurrency: 1 }                      # 1-4 batches in flight; needs that many llama.cpp slots
 ```
 
 `families` replaces `LUCENT_TASK_FAMILIES` when present. A string uses the built-in matcher (`source-packets` matches prompts starting with `Source packet:`; `general` matches every other direct task); an object adds prompt prefixes. Tasks outside the families are not observed. `screen` points the safety screen at a different model than the agent's, through the llama.cpp-compatible client; it is preferred over `LUCENT_SCREEN_BACKEND=llamacpp`, and an embedder's `screenInfer` overrides both.

@@ -82,8 +82,56 @@ export const studyLimits = {
   wallMs: 150 * 60_000,
   maxOutputTokens: 8192,
   maxPromptBytes: 32768,
+  /** Default held-out batches in flight at once; a run may choose up to `maxConcurrency` and freezes its choice. */
   concurrency: 1,
 };
+/**
+ * Upper bound for `concurrency` in runStudy and calibrate. Each call in flight needs its own llama.cpp server slot
+ * (`--parallel`), or the server queues the extra requests and nothing is gained.
+ */
+export const maxConcurrency = 4;
+function concurrencyOf(value: number | undefined) {
+  const n = value ?? 1;
+  if (!Number.isSafeInteger(n) || n < 1 || n > maxConcurrency)
+    throw Error('Concurrency must be an integer from 1 to ' + maxConcurrency);
+  return n;
+}
+/**
+ * Runs `work` for every item with at most `limit` in flight, starting items in index order, and returns the results
+ * in index order. On the first failure no further item starts; when other work is still in flight, `cancel` is
+ * aborted with that failure so their model calls stop. The failure is rethrown once everything has settled.
+ * With `limit` 1 this is a plain sequential loop.
+ */
+async function bounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  cancel: AbortController,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0,
+    active = 0,
+    failure: { error: unknown } | null = null;
+  async function lane() {
+    while (!failure && next < items.length) {
+      const index = next++;
+      active++;
+      try {
+        results[index] = await work(items[index]!, index);
+      } catch (error) {
+        if (!failure) {
+          failure = { error };
+          if (active > 1) cancel.abort(error);
+        }
+      } finally {
+        active--;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  if (failure) throw (failure as { error: unknown }).error;
+  return results;
+}
 /** Worst case: discovery batches, one hypothesis, forecast plus retries and a solve per arm and batch, two probes. */
 export function plannedCalls(limits = studyLimits) {
   const discovery = Object.values(studyDesign.discovery).reduce(
@@ -94,6 +142,8 @@ export function plannedCalls(limits = studyLimits) {
 }
 export const calibrationLimits = {
   calls: 24,
+  /** Default batches in flight at once; a run may choose up to `maxConcurrency` and records its choice. */
+  concurrency: 1,
   batchSize: 4,
   packetsPerLevel: 12,
   wallMs: 60 * 60_000,
@@ -143,12 +193,17 @@ function session(options: {
     unknownModels = 0;
   const models = new Set<string>();
   return {
-    async ask(label: string, prompt: string) {
+    /**
+     * One model call. The call number is taken synchronously before the call starts, so the ceiling holds and
+     * every call is counted once however many run at the same time. `context` (such as the batch) goes into the
+     * call's request, response and error records, so interleaved records of concurrent calls can be told apart.
+     */
+    async ask(label: string, prompt: string, context: Record<string, number> = {}) {
       signal.throwIfAborted();
       if (calls >= limits.calls || Buffer.byteLength(prompt) > limits.maxPromptBytes)
         throw Error('Study budget exceeded');
       const call = ++calls;
-      record('request', { call, label, promptDigest: hash(prompt), bytes: Buffer.byteLength(prompt) });
+      record('request', { call, label, ...context, promptDigest: hash(prompt), bytes: Buffer.byteLength(prompt) });
       try {
         const measurement = await options.infer(prompt, signal);
         if (measurement.model) models.add(measurement.model);
@@ -159,6 +214,7 @@ function session(options: {
         record('response', {
           call,
           label,
+          ...context,
           model: measurement.model,
           inputTokens: measurement.inputTokens,
           outputTokens: measurement.outputTokens,
@@ -166,7 +222,7 @@ function session(options: {
         });
         if (!measurement.text.trim()) {
           // An empty reply that used output tokens usually means a reasoning model spent its whole budget thinking.
-          record('call_error', { call, label, reason: 'empty-output', outputTokens: measurement.outputTokens });
+          record('call_error', { call, label, ...context, reason: 'empty-output', outputTokens: measurement.outputTokens });
           return null;
         }
         return decode(measurement.text);
@@ -174,6 +230,7 @@ function session(options: {
         record('call_error', {
           call,
           label,
+          ...context,
           reason: signal.aborted ? 'cancelled-or-deadline' : 'provider-or-invalid-json',
         });
         signal.throwIfAborted();
@@ -272,6 +329,11 @@ export async function calibrate(options: {
   levels?: readonly number[];
   packetsPerLevel?: number;
   target?: { minimum: number; maximum: number };
+  /**
+   * Batches in flight at once, 1 (default) to `maxConcurrency`. Levels and batches are independent baseline
+   * calls, so any of them may overlap; the result does not depend on the order in which they finish.
+   */
+  concurrency?: number;
   infer: Infer;
   record: RecordEvent;
   signal: AbortSignal;
@@ -287,7 +349,9 @@ export async function calibrate(options: {
     throw Error('Invalid calibration target');
   const planned = levels.length * Math.ceil(perLevel / calibrationLimits.batchSize);
   if (planned > calibrationLimits.calls) throw Error('Calibration exceeds its call ceiling');
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(calibrationLimits.wallMs)]);
+  const concurrency = concurrencyOf(options.concurrency);
+  const cancel = new AbortController();
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(calibrationLimits.wallMs), cancel.signal]);
   const corpora = levels.map((level) => calibrationCorpus(seed, level, perLevel));
   const digest = corpusDigest(corpora);
   options.record('calibration_definition', {
@@ -301,33 +365,37 @@ export async function calibrate(options: {
     evaluator: families['evidence-selection'].evaluator,
     corpusDigest: digest,
     plannedCalls: planned,
-    limits: calibrationLimits,
+    limits: { ...calibrationLimits, concurrency },
   });
   const ask = session({ ...options, signal, limits: calibrationLimits });
   const measured: CalibrationLevel[] = [];
+  // Every (level, batch) pair, level by level; with concurrency 1 they run in exactly this order.
+  const work = levels.flatMap((level, index) =>
+    chunks(corpora[index]!, calibrationLimits.batchSize).map((batch, number) => ({ level, batch, number })),
+  );
   try {
-    for (const [index, level] of levels.entries()) {
-      let correct = 0,
-        missing = 0;
-      for (const batch of chunks(corpora[index]!, calibrationLimits.batchSize)) {
-        const responses = entries(
-          await ask.ask('calibrate-' + level, answerPrompt(batch, '')),
-          answerSchema,
-          batch.map((p) => p.id),
-        );
-        for (const p of batch) {
-          const outcome = evaluate(p, responses.get(p.id));
-          if (outcome === null) missing++;
-          else if (outcome) correct++;
-          options.record('calibration_resolution', {
-            level,
-            packet: p.id,
-            correct: outcome,
-            response: responses.get(p.id) ?? null,
-            key: p.key,
-          });
-        }
-      }
+    const outcomes = await bounded(work, concurrency, cancel, async ({ level, batch, number }) => {
+      const responses = entries(
+        await ask.ask('calibrate-' + level, answerPrompt(batch, ''), { level, batch: number }),
+        answerSchema,
+        batch.map((p) => p.id),
+      );
+      return batch.map((p) => {
+        const outcome = evaluate(p, responses.get(p.id));
+        options.record('calibration_resolution', {
+          level,
+          packet: p.id,
+          correct: outcome,
+          response: responses.get(p.id) ?? null,
+          key: p.key,
+        });
+        return outcome;
+      });
+    });
+    for (const level of levels) {
+      const results = outcomes.filter((_, i) => work[i]!.level === level).flat();
+      const correct = results.filter((outcome) => outcome === true).length,
+        missing = results.filter((outcome) => outcome === null).length;
       measured.push({
         level,
         knobs: knobs(level).evidence,
@@ -383,6 +451,12 @@ export async function runStudy(options: {
    * skips its own discovery batches and hypothesis call and tests this one; the definition records the source.
    */
   preregistered?: Hypothesis;
+  /**
+   * Held-out and regression batches in flight at once, 1 (default) to `maxConcurrency`. Only different batches
+   * (different packets) overlap: within a batch the arms keep their rotated order, and each arm's forecast is
+   * answered and recorded before its solve call. Discovery, the hypothesis and the probes stay sequential.
+   */
+  concurrency?: number;
   infer: Infer;
   record: RecordEvent;
   signal: AbortSignal;
@@ -398,7 +472,9 @@ export async function runStudy(options: {
   const level = options.difficulty ?? calibrated ?? defaultLevel;
   const planned = plannedCalls();
   if (planned > studyLimits.calls) throw Error('Study design exceeds the per-run call ceiling');
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(studyLimits.wallMs)]);
+  const concurrency = concurrencyOf(options.concurrency);
+  const cancel = new AbortController();
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(studyLimits.wallMs), cancel.signal]);
   const all = studyCorpus(seed, level),
     discovery = all.filter((p) => p.split === 'discovery'),
     held = all.filter((p) => p.split !== 'discovery');
@@ -420,7 +496,7 @@ export async function runStudy(options: {
     seed,
     arms,
     expected,
-    limits: studyLimits,
+    limits: { ...studyLimits, concurrency },
     plannedCalls: planned,
     forecasts: { schema: 'per-packet {id,probability} strict', retries: studyLimits.forecastRetries, missing: 'kept in denominator' },
     difficulty: {
@@ -536,12 +612,15 @@ export async function runStudy(options: {
       // Rotate arm order across batches to reduce order effects. Each request has independent context.
       // Regression batches come from an unrelated family and receive the same per-arm guidance, so a
       // strategy that harms other work shows up as a regression loss.
-      for (const [index, batch] of chunks(held, studyLimits.batchSize).entries()) {
+      // Batches may overlap (`concurrency`); the arms of one batch never do. Rows are kept in batch order.
+      const candidate = authored?.text ?? strategies[hypothesis.strategy];
+      const batches = await bounded(chunks(held, studyLimits.batchSize), concurrency, cancel, async (batch, index) => {
+        const batchRows: Trial[] = [];
         for (let j = 0; j < arms.length; j++) {
           const arm = arms[(j + index) % 3]!;
           const guidance =
             arm === 'candidate'
-              ? (authored?.text ?? strategies[hypothesis.strategy])
+              ? candidate
               : arm === 'generic'
                 ? 'Review the evidence carefully before answering.'
                 : '';
@@ -565,6 +644,7 @@ export async function runStudy(options: {
             const parsed = await ask.ask(
               (attempt ? 'forecast-retry-' : 'forecast-') + arm,
               prior + forecastPrompt(attempt ? pending : batch, guidance, attempt > 0),
+              { batch: index },
             );
             for (const [id, entry] of entries(parsed, forecastSchema, pending.map((p) => p.id)))
               committed.set(id, entry.probability);
@@ -572,6 +652,7 @@ export async function runStudy(options: {
           }
           const commitments = batch.map((p) => ({ packet: p.id, probability: committed.get(p.id) ?? null }));
           record('predictions', {
+            batch: index,
             arm,
             commitments,
             attempts,
@@ -586,7 +667,7 @@ export async function runStudy(options: {
             strategyRevision: arm === 'candidate' ? (authored?.revision ?? run) : null,
           });
           const responses = entries(
-            await ask.ask('solve-' + arm, prompt),
+            await ask.ask('solve-' + arm, prompt, { batch: index }),
             answerSchema,
             batch.map((p) => p.id),
           );
@@ -599,11 +680,13 @@ export async function runStudy(options: {
               correct: evaluate(p, response),
               forecast: commitments[i]!.probability,
             };
-            rows.push(row);
+            batchRows.push(row);
             record('resolution', { ...row, family: p.family, response: response ?? null, key: p.key });
           }
         }
-      }
+        return batchRows;
+      });
+      rows.push(...batches.flat());
     }
     // Keep diagnostic probes outside the promotion corpus. Change only source order.
     const discrepancy = rows.find(
