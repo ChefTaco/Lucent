@@ -833,7 +833,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       if (prompt === calibrateCommand)
         return {
           id: 'lucent-calibration',
-          effect: 'possible',
+          effect: 'none',
           run: (signal) =>
             guarded(signal, async (signal) => {
               publish(ctx, 'Calibration started', { schema: 'lucent/1', run, suite }, run);
@@ -854,12 +854,12 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
                 levels: calibration.levels.map(({ level, accuracy }) => ({ level, accuracy })),
               };
               publish(ctx, 'Evidence selection calibration', summary, run);
-              return { answer: JSON.stringify(summary), effect_status: 'confirmed' as const };
+              return { answer: JSON.stringify(summary), effect_status: 'none' as const };
             }),
         };
       return {
         id: 'lucent-evidence-selection',
-        effect: 'possible',
+        effect: 'none',
         run: (signal) =>
           guarded(signal, async (signal) => {
             publish(ctx, 'Study started', { schema: 'lucent/1', run, suite }, run);
@@ -990,7 +990,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             };
             publish(ctx, 'Evidence selection study', summary, run);
             await project(ctx, signal);
-            return { answer: JSON.stringify(summary), effect_status: 'confirmed' as const };
+            return { answer: JSON.stringify(summary), effect_status: 'none' as const };
           }),
       };
     },
