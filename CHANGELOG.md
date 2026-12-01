@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (planned 0.3.0)
+
+### Added
+
+- Bounded study and calibration concurrency: `runStudy({ concurrency })` and `calibrate({ concurrency })` take 1 (default, unchanged behavior) to 4 (`maxConcurrency`), and the plugin reads `plugins_config.lucent.study.concurrency` (default 1; shown in `GET /status` settings). Different held-out and regression batches may run at the same time; within a batch the arms keep their rotated order and each forecast is answered and journaled before its solve call. Calibration levels and batches may overlap. Discovery, the hypothesis call and the probes stay sequential. Results are identical to concurrency 1, the call ceiling and token totals stay exact, cancellation or the deadline aborts every call in flight, and the frozen definitions record `limits.concurrency`. The llama.cpp server needs that many slots (`--parallel`).
+- `request`, `response` and `call_error` records of held-out and calibration calls, and `predictions` records, carry their `batch` (calibration calls also their `level`), so interleaved records of concurrent batches can be told apart.
+
 ## 0.2.2 - 2026-11-30
 
 ### Fixed
