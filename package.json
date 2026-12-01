@@ -32,7 +32,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "scan:secrets": "bash scripts/scan-secrets.sh",
     "check:private": "bash scripts/check-private-data.sh",
-    "privacy:test": "node --test scripts/test-privacy-policy.mjs",
+    "privacy:test": "node --test scripts/test-privacy-policy.mjs && bash scripts/privacy-fail-closed.test.sh",
     "hooks:install": "git config core.hooksPath .githooks"
   },
   "dependencies": {
