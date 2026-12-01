@@ -4,7 +4,9 @@ Lucent is an optional Ardent extension for studying how an agent selects evidenc
 
 ## Try a study
 
-In HiveXUI, open **Fleet → Ardent profiles → New Agent**, choose a node with the reviewed Lucent package, and select **Enable Lucent** on the Model step. Use a llama.cpp-compatible provider and enable a study mode through the profile CLI after deployment. Open its Cognitive Lab and select **Run evidence-selection study**. After the study, select **Refresh evidence** to inspect predictions, answers, source references, model identity, and usage. **Challenge effective-date selection** submits an ordinary source-packet task and links the independent answer-line assessment to the belief supplied on that task.
+In HiveXUI, open **Magnus → Ardent → New Agent**, choose a node with the reviewed Lucent package, and select **Enable Lucent** on the Model step. The agent starts with Lucent off. Open the agent in Studio, go to its **Cognitive Lab** tab and change the mode to **Observe** (or higher). Select **Run calibration** first, so studies use a difficulty the model does not ace, then **Run evidence-selection study**. After the study, select **Refresh evidence** to inspect predictions, answers, source references, model identity, and usage. **Challenge effective-date selection** submits an ordinary source-packet task and links the independent answer-line assessment to the belief supplied on that task.
+
+Two profile settings matter on a new agent (Magnus → Ardent → the profile's **Configuration** tab; restart the profile afterwards). With a reasoning model on llama.cpp, `providers.llamacpp.thinking: false` (Ardent 3.8.2 or later) makes study calls take seconds instead of most of a minute. Without `plugins_config.lucent.screen` (see [Discovery from ordinary work](#discovery-from-ordinary-work)) no independent screen model is configured, so every strategy the agent writes waits in the Cognitive Lab's safety review queue as **Screen: unavailable** until an operator decides.
 
 Open **Cross-host comparison** to inspect a matched report. Opening the Lab from a project also enables **Save report to project**. The server checks the assignment matrix and matched inputs and stores the report as a project attachment. The report includes unsuccessful assignments and its author's limitations.
 
@@ -104,7 +106,7 @@ ardent --profile lab lucent review reject <review-id> mentions the evaluator
 
 Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Otherwise `plugins_config.lucent.screen` names a different model (preferred), and `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With none of them, every authored strategy goes to operator review. On Ardent 3.8.0 an admitted authored strategy reaches the host as `{ strategy: 'authored', text, revision, screened: true, screenReceipt }`, where the receipt is the screen record id.
 
-## Discovery from ordinary work (0.2.0, unreleased)
+## Discovery from ordinary work
 
 Everything in this section is off until the profile's `plugins_config.lucent` enables it, and nothing runs while the mode is `off`. Invalid settings fail closed (all of it stays off) and `GET /status` lists the issues under `settings.issues`. Settings are configuration only; they never grant tools, scopes, approvals or policy.
 
