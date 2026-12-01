@@ -153,3 +153,21 @@ test('exit during policy publication cannot leave a partially published revision
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('study and calibration executors declare no external effect, so an interrupted run never becomes uncertain', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lucent-effect-'));
+  const store = new TaskStore(join(dir, 'journal.sqlite'));
+  try {
+    const plugin = lucent();
+    for (const prompt of ['/lucent study evidence-selection', '/lucent calibrate evidence-selection']) {
+      const task = store.accept({ caller: 'management', context: 'direct', prompt, backend: 'llamacpp', deadlineMs: Date.now() + 60000 });
+      const ctx = { task, runtime: { store }, config: { providers: { llamacpp: { model: 'fixture', base_url: 'http://127.0.0.1:9', api_key_env: 'NONE', request_timeout_seconds: 1 } } }, env: {} };
+      const executor = plugin.taskExecutor(ctx);
+      assert.ok(executor, prompt);
+      assert.equal(executor.effect, 'none', prompt);
+    }
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
