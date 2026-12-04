@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Parse Markdown-wrapped model JSON with bounded passes over the response text.
+
 ## 0.3.1 - 2026-12-04
 
 - Keep the HiveMem projection queue moving after a permanent request rejection. The rejected payload and its HTTP status remain in the local journal. Indexed belief-lineage lookups no longer scan the projection history.

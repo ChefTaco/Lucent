@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultSeed, runStudy, studyCorpus } from '../dist/study.js';
+import { decode, defaultSeed, runStudy, studyCorpus } from '../dist/study.js';
+
+test('decode accepts plain JSON and Markdown fences while preserving JSON string content', () => {
+  const body = '{"value":"  text  "}';
+  for (const text of [body, '  ```JSON\n' + body + '\n  ```  ', '```\n' + body + '\n```']) {
+    assert.deepEqual(decode(text), { value: '  text  ' });
+  }
+  assert.throws(() => decode('```json\nnot JSON\n```'), SyntaxError);
+});
 
 test('a prospective discrepancy triggers a paired diagnostic outside the frozen promotion assignments', async () => {
   const corpus = studyCorpus(defaultSeed, 2),
