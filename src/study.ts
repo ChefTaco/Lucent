@@ -150,12 +150,15 @@ export const calibrationLimits = {
   maxPromptBytes: 32768,
 };
 export function decode(text: string): unknown {
-  return JSON.parse(
-    text
-      .trim()
-      .replace(/^\x60\x60\x60(?:json)?\s*/i, '')
-      .replace(/\s*\x60\x60\x60$/, ''),
-  ) as unknown;
+  const fence = '```';
+  let body = text.trim();
+  if (body.startsWith(fence)) {
+    body = body.slice(fence.length);
+    if (body.slice(0, 4).toLowerCase() === 'json') body = body.slice(4);
+    body = body.trimStart();
+  }
+  if (body.endsWith(fence)) body = body.slice(0, -fence.length).trimEnd();
+  return JSON.parse(body) as unknown;
 }
 const answerSchema = z.object({
   id: z.string(),
