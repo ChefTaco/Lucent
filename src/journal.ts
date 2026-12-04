@@ -102,6 +102,10 @@ export class Journal {
         status TEXT NOT NULL CHECK(status IN('pending','approved','rejected','superseded')), note TEXT, decided INTEGER,
         created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS lucent_projection_v1(revision TEXT PRIMARY KEY, content TEXT NOT NULL, memory_id TEXT);
+      CREATE TABLE IF NOT EXISTS lucent_projection_rejections_v1(revision TEXT PRIMARY KEY, status INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS lucent_projection_lineage ON lucent_projection_v1(
+        CASE WHEN json_valid(content) THEN json_extract(content, '$.beliefLineage') END
+      );
       CREATE TABLE IF NOT EXISTS lucent_predictions_v1(task TEXT PRIMARY KEY, owner TEXT NOT NULL, family TEXT NOT NULL,
         model TEXT NOT NULL, backend TEXT NOT NULL, probability REAL CHECK(probability IS NULL OR probability BETWEEN 0 AND 1),
         prospective INTEGER NOT NULL, seq INTEGER NOT NULL, created INTEGER NOT NULL, body TEXT NOT NULL);
@@ -645,15 +649,12 @@ export class Journal {
   }
   /** Most recent projection revision whose content carries this belief lineage, if any. */
   projectionForLineage(lineage: string) {
-    for (const raw of this.db.prepare('SELECT revision,content FROM lucent_projection_v1 ORDER BY rowid DESC').all()) {
-      const row = z.object({ revision: z.string(), content: z.string() }).parse(raw);
-      try {
-        if ((JSON.parse(row.content) as { beliefLineage?: unknown }).beliefLineage === lineage) return row.revision;
-      } catch {
-        // Malformed legacy content cannot be linked.
-      }
-    }
-    return null;
+    const row = this.db.prepare(`
+      SELECT revision FROM lucent_projection_v1
+      WHERE CASE WHEN json_valid(content) THEN json_extract(content, '$.beliefLineage') END = ?
+      ORDER BY rowid DESC LIMIT 1
+    `).get(lineage);
+    return row ? z.object({ revision: z.string() }).parse(row).revision : null;
   }
   projectionMemory(revision: string) {
     const raw = this.db.prepare('SELECT memory_id FROM lucent_projection_v1 WHERE revision=?').get(revision);
@@ -663,13 +664,18 @@ export class Journal {
     return z
       .object({ count: z.number().int().nonnegative() })
       .parse(
-        this.db.prepare('SELECT count(*) AS count FROM lucent_projection_v1 WHERE memory_id IS NULL').get(),
+        this.db.prepare(`
+          SELECT count(*) AS count FROM lucent_projection_v1 p WHERE memory_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM lucent_projection_rejections_v1 r WHERE r.revision=p.revision)
+        `).get(),
       ).count;
   }
   pendingProjections() {
     return this.db
       .prepare(
-        'SELECT revision,content FROM lucent_projection_v1 WHERE memory_id IS NULL ORDER BY rowid LIMIT 10',
+        `SELECT revision,content FROM lucent_projection_v1 p WHERE memory_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM lucent_projection_rejections_v1 r WHERE r.revision=p.revision)
+        ORDER BY rowid LIMIT 10`,
       )
       .all()
       .map((x) => z.object({ revision: z.string(), content: z.string() }).parse(x));

@@ -51,23 +51,38 @@ export function typedEntry(journal: Journal, entry: { revision: string; content:
 export async function flushProjections(journal: Journal, put: (entry: ProjectionEntry) => Promise<string>) {
   for (const raw of journal.pendingProjections()) {
     const entry = typedEntry(journal, raw);
+    let memoryId: string;
     try {
-      const memoryId = await put(entry);
+      memoryId = await put(entry);
+    } catch (error) {
+      const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
+      if (status !== 400 && status !== 413 && status !== 422) {
+        journal.append(entry.revision, 'projection_deferred', { reason: 'memory-unavailable' });
+        break;
+      }
       journal.db.transaction(() => {
-        const update = journal.db
-          .prepare('UPDATE lucent_projection_v1 SET memory_id=? WHERE revision=? AND memory_id IS NULL')
-          .run(memoryId, entry.revision);
-        if (update.changes)
-          journal.append(entry.revision, 'memory_projection', {
-            memoryId,
-            revision: entry.revision,
-            ...(entry.type ? { type: entry.type, relationships: entry.relationships ?? [] } : {}),
-          });
+        const rejected = journal.db.prepare(`
+          INSERT OR IGNORE INTO lucent_projection_rejections_v1
+          SELECT revision, ? FROM lucent_projection_v1 WHERE revision=? AND memory_id IS NULL
+        `).run(status, entry.revision);
+        if (rejected.changes) journal.append(entry.revision, 'projection_rejected', { status });
       })();
-    } catch {
-      journal.append(entry.revision, 'projection_deferred', { reason: 'memory-unavailable' });
-      break;
+      continue;
     }
+    journal.db.transaction(() => {
+      const update = journal.db
+        .prepare('UPDATE lucent_projection_v1 SET memory_id=? WHERE revision=? AND memory_id IS NULL')
+        .run(memoryId, entry.revision);
+      if (update.changes) {
+        // A successful dispatch can race an earlier rejection. Keep the confirmed receipt.
+        journal.db.prepare('DELETE FROM lucent_projection_rejections_v1 WHERE revision=?').run(entry.revision);
+        journal.append(entry.revision, 'memory_projection', {
+          memoryId,
+          revision: entry.revision,
+          ...(entry.type ? { type: entry.type, relationships: entry.relationships ?? [] } : {}),
+        });
+      }
+    })();
   }
 }
 

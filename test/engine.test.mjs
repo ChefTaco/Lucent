@@ -130,3 +130,26 @@ test('temporary projection failure and concurrent retries preserve a single rece
     db.close();
   }
 });
+
+test('a rejected projection does not block a queued backlog and is recorded only once', async () => {
+  const { flushProjections } = await import('../dist/projection.js');
+  const db = new SqliteDatabase(':memory:');
+  try {
+    const journal = new Journal(db);
+    for (let index = 0; index < 25; index++) journal.enqueueProjection(`revision-${index}`, {});
+    const writes = [];
+    const put = async (entry) => {
+      writes.push(entry.revision);
+      if (entry.revision === 'revision-0') throw Object.assign(new Error('Synthetic invalid projection'), { status: 422 });
+      return `memory-${entry.revision}`;
+    };
+    for (let index = 0; index < 3; index++) await flushProjections(new Journal(db), put);
+    assert.equal(writes.length, 25);
+    assert.equal(journal.pendingProjectionCount(), 0);
+    assert.deepEqual(journal.events('revision-0').map(event => event.kind), ['projection_rejected']);
+    assert.equal(journal.projectionMemory('revision-0'), null);
+    assert.equal(journal.projectionMemory('revision-24'), 'memory-revision-24');
+  } finally {
+    db.close();
+  }
+});
