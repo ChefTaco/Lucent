@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/lucent",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Prospective self-modeling and controlled cognitive experiments for persistent agents",
   "license": "Apache-2.0",
   "type": "module",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-04
+
 - Keep the HiveMem projection queue moving after a permanent request rejection. The rejected payload and its HTTP status remain in the local journal. Indexed belief-lineage lookups no longer scan the projection history.
 
 ## 0.3.0 - 2026-12-01
