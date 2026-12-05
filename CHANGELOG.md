@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-04
+
 - Parse Markdown-wrapped model JSON with bounded passes over the response text.
 
 ## 0.3.1 - 2026-12-04
